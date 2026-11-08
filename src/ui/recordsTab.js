@@ -162,7 +162,7 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                         const applicable = students.filter(s => !isPulledOut(s, subjNameOf(a)));
                         const missing = applicable.filter(s => statusOf(s.id, a.id) !== '已繳');
                         return `<p><strong>${escapeHtml(a.name)}</strong>：${missing.length ? missing.map(s => escapeHtml(s.name)).join('、') : '全部已繳'}</p>`;
-                    }).join('') : '<p>目前尚無作業</p>';
+                    }).join('') : '<p class="empty-hint">目前無作業</p>';
                 } else {
                     const signAssignments = assignments.filter(a => a.needsSign || a.signOnly);
                     $('missingListTitle').textContent = '未簽名清單';
@@ -175,7 +175,7 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                             return signOf(s.id, a.id) !== '已簽名';
                         });
                         return `<p><strong>${escapeHtml(a.name)}</strong>：${unsigned.length ? unsigned.map(s => escapeHtml(s.name)).join('、') : '全部已簽名'}</p>`;
-                    }).join('') : '<p>目前沒有需要簽名的作業</p>';
+                    }).join('') : '<p class="empty-hint">目前無需簽名的作業</p>';
                 }
                 $('missingListModal').style.display = 'flex';
             };

@@ -162,6 +162,7 @@
         header .header-actions { grid-column: 3; justify-self: end; display: flex; align-items: center; }
         main, #adminArea { max-width: 1100px; margin: 0 auto; padding: 0 16px 60px; }
         .card { background: var(--surface); border: 2px solid var(--line); border-radius: 18px; padding: 20px 22px; margin-bottom: 20px; }
+        .card > .row:last-child { margin-bottom: 0; }
         .card h2 { margin: 0 0 16px; font-size: 1.15em; }
         .field { margin-bottom: 14px; }
         .field label { display: block; margin-bottom: 6px; font-size: 0.9em; color: var(--muted); }
@@ -2340,7 +2341,7 @@
                             const applicable = students.filter(s => !isPulledOut(s, subjNameOf(a)));
                             const missing = applicable.filter(s => statusOf(s.id, a.id) !== '已繳');
                             return `<p><strong>${a.name}</strong>：${missing.length ? missing.map(s=>s.name).join('、') : '全部已繳'}</p>`;
-                        }).join('') : '<p>目前尚無作業</p>';
+                        }).join('') : '<p class="empty-hint">目前無作業</p>';
                     } else {
                         const signAssignments = assignments.filter(a => a.needsSign || a.signOnly);
                         $('missingListTitle').textContent = '未簽名清單';
@@ -2353,7 +2354,7 @@
                                 return signOf(s.id, a.id) !== '已簽名';
                             });
                             return `<p><strong>${a.name}</strong>：${unsigned.length ? unsigned.map(s=>s.name).join('、') : '全部已簽名'}</p>`;
-                        }).join('') : '<p>目前沒有需要簽名的作業</p>';
+                        }).join('') : '<p class="empty-hint">目前無需簽名的作業</p>';
                     }
                     $('missingListModal').style.display = 'flex';
                 };
@@ -2562,7 +2563,14 @@
                     const label = el.getAttribute('data-contact-stat');
                     const d = contactStatDefs.find(x=>x.label===label);
                     $('missingListTitle').textContent = `聯絡簿${label}清單`;
-                    $('missingListBody').innerHTML = `<p>${d.list.length ? d.list.join('、') : '無'}</p>`;
+                    let emptyMsg = `目前無${label}學生`;
+                    if (label === '未簽名') emptyMsg = '目前無未簽名學生';
+                    else if (label === '未訂正') emptyMsg = '目前無未訂正學生';
+                    else if (label === '沒寫任務') emptyMsg = '目前無沒寫任務學生';
+                    else if (label === '未繳') emptyMsg = '目前無未繳學生';
+                    $('missingListBody').innerHTML = (d && d.list && d.list.length)
+                        ? `<p>${d.list.join('、')}</p>`
+                        : `<p class="empty-hint">${emptyMsg}</p>`;
                     $('missingListModal').style.display = 'flex';
                 };
             });
@@ -3379,17 +3387,17 @@
                     $('missingListTitle').textContent = '未繳清單';
                     $('missingListBody').innerHTML = missingBlocks.length
                         ? missingBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                        : '<p class="empty-hint">目前沒有未繳項目</p>';
+                        : '<p class="empty-hint">目前無未繳作業</p>';
                 } else if (type === 'uncorrected') {
                     $('missingListTitle').textContent = '未訂正清單';
                     $('missingListBody').innerHTML = uncorrectedBlocks.length
                         ? uncorrectedBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                        : '<p class="empty-hint">目前沒有未訂正項目</p>';
+                        : '<p class="empty-hint">目前無未訂正作業</p>';
                 } else if (type === 'unsigned') {
                     $('missingListTitle').textContent = '未簽名清單';
                     $('missingListBody').innerHTML = unsignedBlocks.length
                         ? unsignedBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                        : '<p class="empty-hint">目前沒有未簽名項目</p>';
+                        : '<p class="empty-hint">目前無未簽名作業</p>';
                 }
             };
 
@@ -4287,7 +4295,7 @@
                 </div>
                 <div id="tabRecords" class="tab-panel">
                     <div class="card">
-                        <div class="row" style="flex-wrap:wrap; align-items:center;">
+                        <div class="row" style="flex-wrap:wrap; align-items:center; margin-bottom:0;">
                             <div class="subject-select-group">
                                 <select id="quickAssignmentSubject" style="max-width:160px"></select>
                                 <button type="button" id="renameSubjectBtn" class="icon-btn" title="修改選取科目的名稱" style="width:26px;height:26px">

@@ -144,6 +144,7 @@ body:has(#adminArea:not(.hidden)) header {
 header .header-actions { grid-column: 3; justify-self: end; display: flex; align-items: center; }
 main, #adminArea { max-width: 1100px; margin: 0 auto; padding: 0 16px 60px; }
 .card { background: var(--surface); border: 2px solid var(--line); border-radius: 18px; padding: 20px 22px; margin-bottom: 20px; }
+.card > .row:last-child { margin-bottom: 0; }
 .card h2 { margin: 0 0 16px; font-size: 1.15em; }
 .field { margin-bottom: 14px; }
 .field label { display: block; margin-bottom: 6px; font-size: 0.9em; color: var(--muted); }

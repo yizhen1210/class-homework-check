@@ -814,17 +814,17 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
             $('missingListTitle').textContent = '未繳清單';
             $('missingListBody').innerHTML = missingBlocks.length
                 ? missingBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                : '<p class="empty-hint">目前沒有未繳項目</p>';
+                : '<p class="empty-hint">目前無未繳作業</p>';
         } else if (type === 'uncorrected') {
             $('missingListTitle').textContent = '未訂正清單';
             $('missingListBody').innerHTML = uncorrectedBlocks.length
                 ? uncorrectedBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                : '<p class="empty-hint">目前沒有未訂正項目</p>';
+                : '<p class="empty-hint">目前無未訂正作業</p>';
         } else if (type === 'unsigned') {
             $('missingListTitle').textContent = '未簽名清單';
             $('missingListBody').innerHTML = unsignedBlocks.length
                 ? unsignedBlocks.map(b => `<p style="margin-bottom:4px"><strong>${escapeHtml(b.displayName)}</strong>：${b.studentNames.map(n => escapeHtml(n)).join('、')}</p>`).join('')
-                : '<p class="empty-hint">目前沒有未簽名項目</p>';
+                : '<p class="empty-hint">目前無未簽名作業</p>';
         }
     };
 

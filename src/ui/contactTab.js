@@ -125,7 +125,14 @@ export function renderContactTab(records, gradingRecords, settings, isAdmin = fa
                 const label = el.getAttribute('data-contact-stat');
                 const d = contactStatDefs.find(x => x.label === label);
                 $('missingListTitle').textContent = `聯絡簿${label}清單`;
-                $('missingListBody').innerHTML = `<p>${d.list.length ? d.list.map(n => escapeHtml(n)).join('、') : '無'}</p>`;
+                let emptyMsg = `目前無${label}學生`;
+                if (label === '未簽名') emptyMsg = '目前無未簽名學生';
+                else if (label === '未訂正') emptyMsg = '目前無未訂正學生';
+                else if (label === '沒寫任務') emptyMsg = '目前無沒寫任務學生';
+                else if (label === '未繳') emptyMsg = '目前無未繳學生';
+                $('missingListBody').innerHTML = (d && d.list && d.list.length)
+                    ? `<p>${d.list.map(n => escapeHtml(n)).join('、')}</p>`
+                    : `<p class="empty-hint">${emptyMsg}</p>`;
                 $('missingListModal').style.display = 'flex';
             };
         });

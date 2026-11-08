@@ -859,13 +859,27 @@ def run_tests():
     t.assert_equal('modalMidtermSettleBtn' not in index_text and 'modalMidtermSettleBtn' not in grading_text, True, "統計清單彈窗應拿掉期中結算按鈕")
     t.assert_equal('saveMidtermCutoffBtn' in students_text and 'saveMidtermCutoffBtn' in index_text, True, "學生管理頁應保留期中成績結算設定按鈕")
 
-    # 驗證最新需求 2: 新增作業框垂直置中 & 未繳/未簽名彈窗標題為清單
-    t.assert_equal('style="flex-wrap:wrap; align-items:center;"' in app_text and 'style="flex-wrap:wrap; align-items:center;"' in index_text, True, "查看繳交紀錄頁新增作業框元件應垂直置中")
+    # 驗證新增作業框上下間距一致與垂直置中
+    t.assert_equal('style="flex-wrap:wrap; align-items:center; margin-bottom:0;"' in app_text and 'style="flex-wrap:wrap; align-items:center; margin-bottom:0;"' in index_text, True, "查看繳交紀錄頁新增作業框元件應垂直置中且margin-bottom為0以確保框內上下間距一致")
+    t.assert_equal('.card > .row:last-child { margin-bottom: 0; }' in styles_text and '.card > .row:last-child { margin-bottom: 0; }' in index_text, True, "card末端row應消除margin-bottom確保上下間距對稱")
+
+    # 驗證未繳/未簽名彈窗標題與提示字（目前無作業、目前無需簽名的作業，置中且為muted色）
     t.assert_equal("textContent = '未繳清單'" in records_text and "textContent = '未繳清單'" in index_text, True, "未繳彈窗標題應為未繳清單")
     t.assert_equal("textContent = '未簽名清單'" in records_text and "textContent = '未簽名清單'" in index_text, True, "未簽名彈窗標題應為未簽名清單")
+    t.assert_equal("'<p class=\"empty-hint\">目前無作業</p>'" in records_text and "'<p class=\"empty-hint\">目前無作業</p>'" in index_text, True, "查看繳交紀錄未繳彈窗無作業提示字應為目前無作業且使用empty-hint置中灰色")
+    t.assert_equal("'<p class=\"empty-hint\">目前無需簽名的作業</p>'" in records_text and "'<p class=\"empty-hint\">目前無需簽名的作業</p>'" in index_text, True, "查看繳交紀錄未簽名彈窗無作業提示字應為目前無需簽名的作業且使用empty-hint置中灰色")
 
-    # 驗證最新需求 3: 聯絡簿頁上方四個按鈕彈窗標題把詳情改成清單
+    # 驗證聯絡簿彈窗標題與提示字（目前無未簽名學生、目前無未訂正學生、目前無沒寫任務學生，置中且為muted色）
     t.assert_equal("`聯絡簿${label}清單`" in contact_text and "`聯絡簿${label}清單`" in index_text, True, "聯絡簿上方統計彈窗標題應為清單")
+    t.assert_equal("目前無未簽名學生" in contact_text and "目前無未簽名學生" in index_text, True, "聯絡簿未簽名彈窗提示字應為目前無未簽名學生")
+    t.assert_equal("目前無未訂正學生" in contact_text and "目前無未訂正學生" in index_text, True, "聯絡簿未訂正彈窗提示字應為目前無未訂正學生")
+    t.assert_equal("目前無沒寫任務學生" in contact_text and "目前無沒寫任務學生" in index_text, True, "聯絡簿沒寫任務彈窗提示字應為目前無沒寫任務學生")
+    t.assert_equal('class="empty-hint">${emptyMsg}' in contact_text and 'class="empty-hint">${emptyMsg}' in index_text, True, "聯絡簿彈窗提示字應使用empty-hint置中灰色")
+
+    # 驗證清單彈窗提示字（目前無未繳作業、目前無未訂正作業、目前無未簽名作業）
+    t.assert_equal("'<p class=\"empty-hint\">目前無未繳作業</p>'" in grading_text and "'<p class=\"empty-hint\">目前無未繳作業</p>'" in index_text, True, "未繳清單提示字應為目前無未繳作業")
+    t.assert_equal("'<p class=\"empty-hint\">目前無未訂正作業</p>'" in grading_text and "'<p class=\"empty-hint\">目前無未訂正作業</p>'" in index_text, True, "未訂正清單提示字應為目前無未訂正作業")
+    t.assert_equal("'<p class=\"empty-hint\">目前無未簽名作業</p>'" in grading_text and "'<p class=\"empty-hint\">目前無未簽名作業</p>'" in index_text, True, "未簽名清單提示字應為目前無未簽名作業")
 
     # 驗證最新需求 4: 期中／期末補繳統計彈窗未簽橘黃色、明細只顯示未簽、科目排序國數聯暑、標籤排序未繳/已補/未簽/已簽/請假
     t.assert_equal("color:#b86b00" in grading_text and "color:#b86b00" in index_text, True, "未簽標籤應以橘黃色標示")
