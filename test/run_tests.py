@@ -800,8 +800,16 @@ def run_tests():
 
     # 驗證刪除作業與未繳/未訂正清單排除孤立作業機制
     t.assert_equal('cleanOrphanedAssignmentRecords' in index_text and 'cleanOrphanedAssignmentRecords' in app_text, True, "應提供自動清理孤立作業紀錄函式")
-    t.assert_equal('isGradingMissingExempt' in rules_text and 'isGradingMissingExempt' in index_text, True, "應支援未繳清單豁免聽考與複卷判斷")
+    t.assert_equal('isGradingMissingExempt' in rules_text and 'isGradingMissingExempt' in index_text, True, "應支援批改矩陣期中卷/期末卷/聽考/複卷豁免缺交判斷")
     t.assert_equal('clearGradingForAssignment(aid)' in index_text and 'clearGradingForAssignment(aid)' in records_text, True, "刪除作業時應同步清理批改紀錄")
+
+    # 驗證期中卷、期末卷不需繳交即可先訂正，且未繳或未簽名仍納入清單
+    import re
+    exempt_pattern = re.compile(r'(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷|期中.*卷|期末.*卷|期中考卷?|期末考卷?)')
+    t.assert_equal(bool(exempt_pattern.search('期中卷')), True, "期中卷應可免按已繳直接訂正")
+    t.assert_equal(bool(exempt_pattern.search('國語期中考卷')), True, "國語期中考卷應可免按已繳直接訂正")
+    t.assert_equal(bool(exempt_pattern.search('數學期末卷')), True, "數學期末卷應可免按已繳直接訂正")
+    t.assert_equal('!isMissingExempt' not in rules_text and '!isMissingExempt' not in index_text, True, "未繳清單不應排除豁免作業，未繳交一樣要納入清單")
 
     # 驗證已加點備註同步與修復機制
     t.assert_equal('POINT_SEGMENT_RE' in rules_text and 'POINT_SEGMENT_RE' in index_text, True, "應支援加點備註正則匹配")

@@ -1519,7 +1519,7 @@
         }
 
         function isGradingMissingExempt(name) {
-            return /(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷)/.test(name || '');
+            return /(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷|期中.*卷|期末.*卷|期中考卷?|期末考卷?)/.test(name || '');
         }
 
         function computeGlobalPopupLists({
@@ -1565,9 +1565,8 @@
                 const hasGrading = entry.useLive && (gradingRecords || []).some(g => g.assignmentId === id);
                 const hasRecord = entry.useLive && (records || []).some(r => r.assignmentId === id);
 
-                // 1. 未繳清單（非活動且非封存的孤立作業不列入；豁免聽考/複卷不列入未繳）
-                const isMissingExempt = isGradingMissingExempt(entry.name);
-                const isValidMissingTarget = (entry.isActive || archDoc) && !isMissingExempt;
+                // 1. 未繳清單（非活動且非封存的孤立作業不列入；豁免作業未繳交一樣納入清單）
+                const isValidMissingTarget = (entry.isActive || archDoc);
                 if (isValidMissingTarget) {
                     const missing = students.filter(s => {
                         if (isPulledOut(s, entry.subjectName, entry.name)) return false;
@@ -3491,7 +3490,7 @@
                     
                     const cells = assignments.map(a => {
                         if(isPulledOut(s, subjNameOf(a))) return `<td${cellStyle}><span class="cell-pulled-out">抽離</span></td>`;
-                        const isExempt = /(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷)/.test(a.name || '');
+                        const isExempt = isGradingMissingExempt(a.name);
                         const isSubmitted = statusOf(s.id, a.id) === '已繳';
                         const rec = recs.find(x => x.studentId === s.id && x.assignmentId === a.id);
                         const isLeave = isRecordLeave(rec, null);

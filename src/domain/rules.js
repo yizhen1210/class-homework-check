@@ -389,11 +389,11 @@ export function renameAssignmentInArchive(archiveData, assignmentId, newName) {
 }
 
 /**
- * 判斷該作業在未繳交時是否豁免顯示「缺交」（包含聽考、複A卷、複B卷）
+ * 判斷該作業在未繳交時是否豁免顯示「缺交」（包含聽考、複A卷、複B卷、期中卷、期末卷等）
  */
 export function isGradingMissingExempt(assignmentName) {
     const n = assignmentName || '';
-    return /(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷)/.test(n);
+    return /(?:聽考|複[AaＡａ]卷|複[BbＢｂ]卷|期中.*卷|期末.*卷|期中考卷?|期末考卷?)/.test(n);
 }
 
 /**
@@ -886,9 +886,8 @@ export function computeGlobalPopupLists({
         const hasGrading = entry.useLive && (gradingRecords || []).some(g => g.assignmentId === id);
         const hasRecord = entry.useLive && (records || []).some(r => r.assignmentId === id);
 
-        // 1. 未繳清單（非活動且非封存的孤立作業不列入；豁免聽考/複卷不列入未繳）
-        const isMissingExempt = isGradingMissingExempt(entry.name);
-        const isValidMissingTarget = (entry.isActive || archDoc) && !isMissingExempt;
+        // 1. 未繳清單（非活動且非封存的孤立作業不列入；豁免作業未繳交一樣納入清單）
+        const isValidMissingTarget = (entry.isActive || archDoc);
         if (isValidMissingTarget) {
             const missing = students.filter(s => {
                 if (isPulledOut(s, entry.subjectName, entry.name)) return false;
