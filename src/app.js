@@ -92,8 +92,7 @@ const appState = {
     archiveDocsMap: {},
     extraPastAssignments: {},
     archivesLoaded: false,
-    ensureArchivesLoaded: () => autoLoadArchives(),
-    renderContactTab: () => renderContactTab(records, gradingRecords, settings, isAdmin, appState)
+    ensureArchivesLoaded: () => autoLoadArchives()
 };
 
 let stopRecordsListener = null;
@@ -299,7 +298,7 @@ export function autoLoadArchives() {
             appState.archivesLoaded = true;
 
             renderGradingTab(gradingRecords, records, settings, appState);
-            renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+            renderContactTab(records, gradingRecords, settings, isAdmin);
             renderArchivesList(nextList);
             if (isAdmin) cleanOrphanedAssignmentRecords();
 
@@ -504,7 +503,7 @@ async function renderArchivesList(prefetchedList = null) {
                     }
                     renderArchiveDetail(item);
                     renderGradingTab(gradingRecords, records, settings, appState);
-                    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                    renderContactTab(records, gradingRecords, settings, isAdmin);
                     await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e => logger.warn('UPDATE_ARCHIVE_FAILED', e));
                     if (!collides) {
                         await adminSetStatus(payload).catch(e => logger.warn('ADMIN_SET_STATUS_FAILED', e));
@@ -543,7 +542,7 @@ async function renderArchivesList(prefetchedList = null) {
                     }
                     renderArchiveDetail(item);
                     renderGradingTab(gradingRecords, records, settings, appState);
-                    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                    renderContactTab(records, gradingRecords, settings, isAdmin);
                     await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e => logger.warn('UPDATE_ARCHIVE_FAILED', e));
                     if (!collides) {
                         await adminSetStatus(payload).catch(e => logger.warn('ADMIN_SET_STATUS_FAILED', e));
@@ -586,7 +585,7 @@ async function renderArchivesList(prefetchedList = null) {
                     }
                     renderArchiveDetail(item);
                     renderGradingTab(gradingRecords, records, settings, appState);
-                    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                    renderContactTab(records, gradingRecords, settings, isAdmin);
                     await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e => logger.warn('UPDATE_ARCHIVE_FAILED', e));
                     if (!collides) {
                         await adminSetStatus(payload).catch(e => logger.warn('ADMIN_SET_STATUS_FAILED', e));
@@ -627,7 +626,7 @@ async function renderArchivesList(prefetchedList = null) {
                     }
                     renderArchiveDetail(item);
                     renderGradingTab(gradingRecords, records, settings, appState);
-                    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                    renderContactTab(records, gradingRecords, settings, isAdmin);
                     await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e => logger.warn('UPDATE_ARCHIVE_FAILED', e));
                     if (!collides) {
                         await adminSetStatus(payload).catch(e => logger.warn('ADMIN_SET_STATUS_FAILED', e));
@@ -667,7 +666,7 @@ async function renderArchivesList(prefetchedList = null) {
                     }
                     renderArchiveDetail(item);
                     renderGradingTab(gradingRecords, records, settings, appState);
-                    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                    renderContactTab(records, gradingRecords, settings, isAdmin);
                     await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e => logger.warn('UPDATE_ARCHIVE_FAILED', e));
                     if (!collides) {
                         await adminSetStatus(payload).catch(e => logger.warn('ADMIN_SET_STATUS_FAILED', e));
@@ -780,7 +779,7 @@ function startRecordsListener() {
         refreshLoadError();
         renderRecordsTab(records, settings, isAdmin);
         renderGradingTab(gradingRecords, records, settings, appState);
-        renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+        renderContactTab(records, gradingRecords, settings, isAdmin);
     }, err => {
         logger.warn('RECORDS_LISTENER_ERROR', err);
         recordsArrived = true;
@@ -925,7 +924,7 @@ function startGradingListener() {
     stopGradingListener = onSnapshot(gradingColl, snap => {
         gradingRecords = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         renderGradingTab(gradingRecords, records, settings, appState);
-        renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+        renderContactTab(records, gradingRecords, settings, isAdmin);
     }, err => logger.warn('GRADING_LISTENER_ERROR', err));
 }
 
@@ -1034,7 +1033,7 @@ function openTodayLeaveModal() {
 
                 renderLeaveStudents();
                 renderRecordsTab(records, settings, isAdmin);
-                renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+                renderContactTab(records, gradingRecords, settings, isAdmin);
                 renderGradingTab(gradingRecords, records, settings, appState);
 
                 await Promise.all(updates.map(p => adminSetStatus(p)));
@@ -1121,23 +1120,6 @@ function loadEditor() {
             <div class="card">
                 <div id="contactStatCards" class="stat-cards" style="grid-template-columns:repeat(4,1fr)"></div>
             </div>
-            <div class="card" id="archivedContactMissingCard">
-                <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
-                    <h2 style="margin:0;">已封存聯絡簿缺漏清單 <button class="btn small outline" id="toggleArchivedContactMissingBtn" style="margin-left:8px;font-weight:normal">收合</button></h2>
-                    <span id="archivedContactMissingMeta" style="font-size:0.85em; color:var(--muted);"></span>
-                </div>
-                <div id="archivedContactMissingBody">
-                    <div class="contact-missing-toolbar">
-                        <div class="contact-missing-filters" id="archivedContactMissingFilters"></div>
-                        <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                            <button type="button" class="btn small" id="acmViewStudentBtn">依學生</button>
-                            <button type="button" class="btn small outline" id="acmViewDateBtn">依日期</button>
-                            <button type="button" class="btn small outline" id="copyArchivedContactMissingBtn">複製缺漏名單</button>
-                        </div>
-                    </div>
-                    <div id="archivedContactMissingList"></div>
-                </div>
-            </div>
             <div class="card">
                 <h2>聯絡簿每日批改</h2>
                 <p class="empty-hint" style="text-align:left;padding:0 0 10px">一位學生一排，繳交／簽名／批改一次點完。</p>
@@ -1161,6 +1143,7 @@ function loadEditor() {
                     <button class="btn outline" id="globalUncorrectedListBtn">未訂正清單</button>
                     <button class="btn outline" id="globalUnsignedListBtn">未簽名清單</button>
                     <button class="btn outline" id="globalLostListBtn">遺失作業清單</button>
+                    <button class="btn outline" id="globalContactMissingBtn">聯絡簿缺漏清單</button>
                     <button class="btn btn-stats" id="globalMakeupStatsBtn">補繳次數統計</button>
                 </div>
             </div>
@@ -1289,16 +1272,6 @@ function loadEditor() {
         body.style.display = show ? 'block' : 'none';
         $('toggleArchivedGradingBtn').textContent = show ? '收合' : '展開';
     };
-    const toggleArchivedContactMissingBtn = $('toggleArchivedContactMissingBtn');
-    if (toggleArchivedContactMissingBtn) {
-        toggleArchivedContactMissingBtn.onclick = () => {
-            const body = $('archivedContactMissingBody');
-            if (!body) return;
-            const show = body.style.display === 'none';
-            body.style.display = show ? 'block' : 'none';
-            toggleArchivedContactMissingBtn.textContent = show ? '收合' : '展開';
-        };
-    }
 
     // 今日新增作業
     $('quickAddAssignmentBtn').onclick = async () => {
@@ -1490,24 +1463,24 @@ function loadEditor() {
         settings.assignments.push({ id: newId, name: '聯絡簿每日任務', subjectId: dailyAsg.subjectId, needsSign: true });
         await saveSettings({ assignments: settings.assignments }, isAdmin);
         await autoLoadArchives();
-        renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+        renderContactTab(records, gradingRecords, settings, isAdmin);
         renderGradingTab(gradingRecords, records, settings, appState);
         showAlert('已封存今天的聯絡簿紀錄，換成新的一輪');
     };
 
-    $('contactViewSeatBtn').onclick = () => { setContactViewMode('seat'); renderContactTab(records, gradingRecords, settings, isAdmin, appState); };
-    $('contactViewGroupBtn').onclick = () => { setContactViewMode('group'); renderContactTab(records, gradingRecords, settings, isAdmin, appState); };
+    $('contactViewSeatBtn').onclick = () => { setContactViewMode('seat'); renderContactTab(records, gradingRecords, settings, isAdmin); };
+    $('contactViewGroupBtn').onclick = () => { setContactViewMode('group'); renderContactTab(records, gradingRecords, settings, isAdmin); };
 
     renderStudentsTab(settings, isAdmin, () => {
         renderRecordsTab(records, settings, isAdmin);
         renderGradingTab(gradingRecords, records, settings, appState);
-        renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+        renderContactTab(records, gradingRecords, settings, isAdmin);
     });
 
     renderRecordsTab(records, settings, isAdmin);
     renderGradingTab(gradingRecords, records, settings, appState);
     // 修正：參數順序必須是 records, gradingRecords, settings
-    renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+    renderContactTab(records, gradingRecords, settings, isAdmin);
 
     editorReady = true;
 }
@@ -1618,7 +1591,7 @@ function bootstrap() {
         ensureDailyAssignments(settings);
         renderPublic(records, settings, { error: false });
         renderGradingTab(gradingRecords, records, settings, appState);
-        renderContactTab(records, gradingRecords, settings, isAdmin, appState);
+        renderContactTab(records, gradingRecords, settings, isAdmin);
         maybeLoadEditor();
         gateCheck();
         if (isAdmin) autoLoadArchives();

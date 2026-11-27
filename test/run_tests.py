@@ -907,14 +907,16 @@ def run_tests():
     t.assert_equal('margin-bottom: 4px;' in styles_text, True, "靜態邊距微調為 4px，維持原本四個按鈕與下方框 26px 總間距不變")
     t.assert_equal('padding: max(20px, calc(env(safe-area-inset-top, 0px) + 14px)) 0 22px;' in index_text, True, "index.html 導覽列按鈕下方留白應增高至 22px")
 
-    # 驗證已封存聯絡簿缺漏清單功能（未繳、未簽、沒寫任務、未訂正）
+    # 驗證已封存聯絡簿缺漏清單已合併至訂正與加點頁上方統計區（聯絡簿缺漏清單彈窗）
     for sym in ('computeArchivedContactMissingSummary', 'formatArchivedContactMissingReport'):
         t.assert_equal(sym in rules_text and sym in index_text, True, f"rules.js 與 index.html 皆應包含 {sym}")
-    for dom_id in ('archivedContactMissingCard', 'archivedContactMissingList', 'archivedContactMissingFilters', 'toggleArchivedContactMissingBtn', 'copyArchivedContactMissingBtn', 'acmViewStudentBtn', 'acmViewDateBtn'):
-        t.assert_equal(dom_id in app_text and dom_id in index_text, True, f"聯絡簿分頁應包含元件 #{dom_id}")
-    t.assert_equal('renderArchivedContactMissingSection' in contact_text and 'renderArchivedContactMissingSection' in index_text, True, "contactTab 與 index.html 應實作已封存聯絡簿缺漏清單渲染邏輯")
-    t.assert_equal('renderContactTab(records, gradingRecords, settings, isAdmin, appState)' in app_text, True, "src/app.js 載入或更新封存後應同步刷新聯絡簿缺漏清單")
-    t.assert_equal('renderContactTab(records, gradingRecords, settings);' in index_text, True, "index.html 載入或更新封存後應同步刷新聯絡簿缺漏清單")
+    for removed_id in ('archivedContactMissingCard', 'toggleArchivedContactMissingBtn'):
+        t.assert_equal(removed_id not in app_text and removed_id not in index_text, True, f"聯絡簿分頁應已移除獨立卡片元件 #{removed_id}")
+    t.assert_equal('renderArchivedContactMissingSection' not in contact_text, True, "contactTab.js 不應再保留舊版聯絡簿分頁內嵌卡片渲染函式")
+    for dom_id in ('globalContactMissingBtn', 'contactMissingModal', 'archivedContactMissingList', 'archivedContactMissingFilters', 'copyArchivedContactMissingBtn', 'acmViewStudentBtn', 'acmViewDateBtn'):
+        t.assert_equal(dom_id in grading_text and dom_id in index_text, True, f"訂正與加點統計彈窗應包含元件 #{dom_id}")
+    t.assert_equal('globalContactMissingBtn' in app_text and 'globalContactMissingBtn' in index_text, True, "訂正與加點上方統計按鈕列應包含聯絡簿缺漏清單按鈕")
+    t.assert_equal('openContactMissingModal' in grading_text and 'openContactMissingModal' in index_text, True, "gradingTab 與 index.html 應實作 openContactMissingModal 彈窗渲染邏輯")
 
     # Python 模擬驗證已封存聯絡簿缺漏清單規則（涵蓋未繳、未簽、沒寫任務、未訂正與補交消除）
     def sim_archived_contact_missing(arch_docs, live_recs, live_grading, students_list, cutoff=''):

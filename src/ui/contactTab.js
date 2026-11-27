@@ -12,9 +12,7 @@ import {
     todayISODate,
     deriveRecordStatus,
     deriveRecordSign,
-    isRecordLeave,
-    computeArchivedContactMissingSummary,
-    formatArchivedContactMissingReport
+    isRecordLeave
 } from '../domain/rules.js';
 
 import {
@@ -33,177 +31,6 @@ import { addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-fires
 
 const $ = id => document.getElementById(id);
 let contactViewMode = 'seat';
-let archivedContactFilter = 'all';
-let archivedContactViewMode = 'student';
-let lastContactState = null;
-
-function renderArchivedContactMissingSection(recs, gradingRecs, st, state) {
-    const listEl = $('archivedContactMissingList');
-    const filtersEl = $('archivedContactMissingFilters');
-    const metaEl = $('archivedContactMissingMeta');
-    const viewStudentBtn = $('acmViewStudentBtn');
-    const viewDateBtn = $('acmViewDateBtn');
-    const copyBtn = $('copyArchivedContactMissingBtn');
-    if (!listEl) return;
-
-    const effectiveState = state || lastContactState || {};
-    const archivesLoaded = !!(effectiveState.archivesLoaded || (Array.isArray(effectiveState.archiveDocsList) && effectiveState.archiveDocsList.length));
-    if (!archivesLoaded) {
-        if (metaEl) metaEl.textContent = '';
-        if (filtersEl) filtersEl.innerHTML = '';
-        listEl.innerHTML = '<p class="empty-hint" style="padding:14px 10px;">載入已封存聯絡簿紀錄中…</p>';
-        return;
-    }
-
-    const summary = computeArchivedContactMissingSummary({
-        settings: st,
-        records: recs,
-        gradingRecords: gradingRecs,
-        archiveDocsList: effectiveState.archiveDocsList || null,
-        archiveDocsMap: effectiveState.archiveDocsMap || {},
-        extraPastAssignments: effectiveState.extraPastAssignments || {}
-    });
-
-    if (metaEl) {
-        const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
-        metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆已封存聯絡簿${cutoffHint}`;
-    }
-
-    if (filtersEl) {
-        const filterDefs = [
-            { key: 'all', label: `全部 (${summary.totals.studentCount}人)` },
-            { key: 'missing', label: `未繳 (${summary.totals.missing})` },
-            { key: 'unsigned', label: `未簽 (${summary.totals.unsigned})` },
-            { key: 'notWritten', label: `沒寫任務 (${summary.totals.notWritten})` },
-            { key: 'uncorrected', label: `未訂正 (${summary.totals.uncorrected})` }
-        ];
-        filtersEl.innerHTML = filterDefs.map(f =>
-            `<button type="button" class="contact-filter-btn ${archivedContactFilter === f.key ? 'active' : ''}" data-acm-filter="${f.key}">${escapeHtml(f.label)}</button>`
-        ).join('');
-        filtersEl.querySelectorAll('[data-acm-filter]').forEach(btn => {
-            btn.onclick = () => {
-                archivedContactFilter = btn.getAttribute('data-acm-filter') || 'all';
-                renderArchivedContactMissingSection(recs, gradingRecs, st, effectiveState);
-            };
-        });
-    }
-
-    if (viewStudentBtn) {
-        viewStudentBtn.className = 'btn small' + (archivedContactViewMode === 'student' ? '' : ' outline');
-        viewStudentBtn.onclick = () => {
-            archivedContactViewMode = 'student';
-            renderArchivedContactMissingSection(recs, gradingRecs, st, effectiveState);
-        };
-    }
-    if (viewDateBtn) {
-        viewDateBtn.className = 'btn small' + (archivedContactViewMode === 'date' ? '' : ' outline');
-        viewDateBtn.onclick = () => {
-            archivedContactViewMode = 'date';
-            renderArchivedContactMissingSection(recs, gradingRecs, st, effectiveState);
-        };
-    }
-    if (copyBtn) {
-        copyBtn.onclick = async () => {
-            const reportText = formatArchivedContactMissingReport(summary, {
-                className: st.className || '608',
-                filter: archivedContactFilter
-            });
-            try {
-                await navigator.clipboard.writeText(reportText);
-                showAlert('已複製已封存聯絡簿缺漏清單！');
-            } catch (e) {
-                showAlert(reportText);
-            }
-        };
-    }
-
-    const emptyLabelMap = {
-        all: '目前無已封存聯絡簿缺漏紀錄',
-        missing: '目前無已封存聯絡簿未繳紀錄',
-        unsigned: '目前無已封存聯絡簿未簽紀錄',
-        notWritten: '目前無已封存聯絡簿沒寫任務紀錄',
-        uncorrected: '目前無已封存聯絡簿未訂正紀錄'
-    };
-
-    const renderTagSpan = tag => {
-        if (tag === '未繳') return '<span class="contact-tag-missing">未繳</span>';
-        if (tag === '未簽') return '<span class="contact-tag-unsigned">未簽</span>';
-        if (tag === '沒寫任務') return '<span class="contact-tag-not-written">沒寫任務</span>';
-        if (tag === '未訂正') return '<span class="contact-tag-uncorrected">未訂正</span>';
-        return escapeHtml(tag);
-    };
-
-    if (archivedContactViewMode === 'date') {
-        const blocks = (summary.dateGroups || []).map(dg => {
-            const rows = [];
-            if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && dg.missingNames.length) {
-                rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-missing">未繳</span>：${dg.missingNames.map(n => escapeHtml(n)).join('、')}</div>`);
-            }
-            if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && dg.unsignedNames.length) {
-                rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-unsigned">未簽</span>：${dg.unsignedNames.map(n => escapeHtml(n)).join('、')}</div>`);
-            }
-            if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && dg.notWrittenNames.length) {
-                rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-not-written">沒寫任務</span>：${dg.notWrittenNames.map(n => escapeHtml(n)).join('、')}</div>`);
-            }
-            if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && dg.uncorrectedNames.length) {
-                rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-uncorrected">未訂正</span>：${dg.uncorrectedNames.map(n => escapeHtml(n)).join('、')}</div>`);
-            }
-            if (!rows.length) return '';
-            const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '已封存聯絡簿');
-            return `<div class="contact-missing-item">
-                <div class="contact-missing-head" style="margin-bottom:2px;"><strong>${titleDate}</strong></div>
-                ${rows.join('')}
-            </div>`;
-        }).filter(Boolean);
-
-        listEl.innerHTML = blocks.length
-            ? blocks.join('')
-            : `<p class="empty-hint" style="padding:14px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
-        return;
-    }
-
-    const studentBlocks = (summary.students || []).map(stItem => {
-        const matchedDates = (stItem.dateItems || []).map(it => {
-            let tags = it.tags;
-            if (archivedContactFilter === 'missing') tags = it.missing ? ['未繳'] : [];
-            else if (archivedContactFilter === 'unsigned') tags = it.unsigned ? ['未簽'] : [];
-            else if (archivedContactFilter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
-            else if (archivedContactFilter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
-            if (!tags.length) return '';
-            const dateText = escapeHtml(it.shortDate || it.dateLabel || '已封存');
-            const leaveBadge = it.isLeave ? '<span style="color:#7b5ea7;font-size:0.9em;">(請假)</span>' : '';
-            return `<span class="contact-date-chip"><strong>${dateText}</strong>：${tags.map(renderTagSpan).join('・')}${leaveBadge}</span>`;
-        }).filter(Boolean);
-
-        if (!matchedDates.length) return '';
-
-        const pills = [];
-        if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && stItem.missingItems.length) {
-            pills.push(`<span class="stats-pill missing">未繳 ${stItem.missingItems.length}</span>`);
-        }
-        if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && stItem.unsignedItems.length) {
-            pills.push(`<span class="stats-pill unsigned">未簽 ${stItem.unsignedItems.length}</span>`);
-        }
-        if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && stItem.notWrittenItems.length) {
-            pills.push(`<span class="stats-pill not-written">沒寫任務 ${stItem.notWrittenItems.length}</span>`);
-        }
-        if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && stItem.uncorrectedItems.length) {
-            pills.push(`<span class="stats-pill leave" style="font-weight:normal;">未訂正 ${stItem.uncorrectedItems.length}</span>`);
-        }
-
-        return `<div class="contact-missing-item">
-            <div class="contact-missing-head">
-                <strong style="font-size:1em;">${escapeHtml(stItem.displayName)}</strong>
-                ${pills.join('')}
-            </div>
-            <div class="contact-missing-dates">${matchedDates.join('')}</div>
-        </div>`;
-    }).filter(Boolean);
-
-    listEl.innerHTML = studentBlocks.length
-        ? studentBlocks.join('')
-        : `<p class="empty-hint" style="padding:14px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
-}
 
 function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs) {
     const sName = escapeHtml(s.name);
@@ -246,15 +73,13 @@ function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs) {
 /**
  * 修正關鍵 Bug：確保參數順序永遠為 (records, gradingRecords, settings)
  */
-export function renderContactTab(records, gradingRecords, settings, isAdmin = false, state = null) {
+export function renderContactTab(records, gradingRecords, settings, isAdmin = false) {
     const panel = $('tabContact');
     if (!panel) return;
-    if (state) lastContactState = state;
 
     const recs = records || [];
     const gradingRecs = gradingRecords || [];
     const st = settings || { groups: [], students: [], subjects: [], assignments: [] };
-    renderArchivedContactMissingSection(recs, gradingRecs, st, state || lastContactState);
 
     const dailyAsg = (st.assignments || []).find(a => a.name === '聯絡簿每日任務');
     const dailyBox = $('dailyQuickGradeList');

@@ -31,6 +31,8 @@ import {
     computeGlobalPopupLists,
     computeMakeupAndLeaveStats,
     formatMakeupAndLeaveReport,
+    computeArchivedContactMissingSummary,
+    formatArchivedContactMissingReport,
     sanitizeArchiveRecords,
     resolveStatsSubjectName
 } from '../domain/rules.js';
@@ -784,11 +786,12 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
         }
     }
 
-    // 3. 全域統計清單彈窗按鈕（未繳、未訂正、未簽名、遺失、期中期末補繳與請假統計）
+    // 3. 全域統計清單彈窗按鈕（未繳、未訂正、未簽名、遺失、聯絡簿缺漏、期中期末補繳與請假統計）
     const globalMissingBtn = $('globalMissingListBtn');
     const globalUncorrectedBtn = $('globalUncorrectedListBtn');
     const globalUnsignedBtn = $('globalUnsignedListBtn');
     const globalLostBtn = $('globalLostListBtn');
+    const globalContactMissingBtn = $('globalContactMissingBtn');
     const globalMakeupStatsBtn = $('globalMakeupStatsBtn');
 
     const isArchivesReady = () => {
@@ -892,6 +895,19 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
         };
     }
 
+    if (globalContactMissingBtn) {
+        globalContactMissingBtn.onclick = () => {
+            openContactMissingModal({ settings: st, records: recs, gradingRecords: gradingRecs, state });
+            if (!isArchivesReady()) {
+                ensureArchivesReady().then(() => {
+                    if ($('contactMissingModal') && $('contactMissingModal').style.display === 'flex') {
+                        openContactMissingModal({ settings: st, records: recs, gradingRecords: gradingRecs, state });
+                    }
+                });
+            }
+        };
+    }
+
     if (globalMakeupStatsBtn) {
         globalMakeupStatsBtn.onclick = () => {
             openMakeupStatsModal({ settings: st, records: recs, gradingRecords: gradingRecs, state });
@@ -911,6 +927,9 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
         else if (curTitle === '未繳清單') renderGlobalPopupByType('missing');
         else if (curTitle === '未訂正清單') renderGlobalPopupByType('uncorrected');
         else if (curTitle === '未簽名清單') renderGlobalPopupByType('unsigned');
+    }
+    if ($('contactMissingModal') && $('contactMissingModal').style.display === 'flex') {
+        openContactMissingModal({ settings: st, records: recs, gradingRecords: gradingRecs, state });
     }
 
     // 4. 今日作業批改矩陣 (座號模式 / 小組模式)
@@ -1559,9 +1578,6 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
 
                 renderStatsContent();
                 renderGradingTab(gradingRecs, recs, st, state);
-                if (typeof state.renderContactTab === 'function') {
-                    state.renderContactTab();
-                }
 
                 if (!collidesWithActiveContact) {
                     await adminSetStatus(payload);
@@ -1627,6 +1643,225 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
     }
 
     renderStatsContent();
+    modal.style.display = 'flex';
+}
+
+let archivedContactFilter = 'all';
+let archivedContactViewMode = 'student';
+
+function ensureContactMissingModalElement() {
+    let modal = document.getElementById('contactMissingModal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'contactMissingModal';
+    modal.className = 'modal-overlay';
+    modal.innerHTML = `
+        <div class="modal-content" style="width:min(720px, 94vw); max-width:720px; text-align:left; padding:26px 28px;">
+            <p class="modal-title" style="text-align:center; margin-bottom:14px; white-space:normal;">已封存聯絡簿缺漏清單</p>
+            <div style="background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:12px;">
+                <div class="contact-missing-toolbar" style="margin-bottom:0;">
+                    <div class="contact-missing-filters" id="archivedContactMissingFilters"></div>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                        <button type="button" class="btn small" id="acmViewStudentBtn">依學生</button>
+                        <button type="button" class="btn small outline" id="acmViewDateBtn">依日期</button>
+                    </div>
+                </div>
+            </div>
+            <div id="archivedContactMissingMeta" style="font-size:0.88em; color:var(--muted); margin-bottom:10px;"></div>
+            <div id="archivedContactMissingList" style="max-height:52vh; overflow-y:auto; margin-bottom:18px; padding-right:4px;"></div>
+            <div class="modal-actions" style="flex-wrap:wrap; gap:10px;">
+                <button type="button" class="btn-ok" id="copyArchivedContactMissingBtn" style="padding:9px 24px; font-size:1em;">複製缺漏名單</button>
+                <button type="button" class="btn-cancel" id="cmCloseBtn" style="padding:9px 24px; font-size:1em;">關閉</button>
+            </div>
+        </div>
+    `;
+    modal.onclick = (e) => {
+        if (e.target === modal) modal.style.display = 'none';
+    };
+    document.body.appendChild(modal);
+    return modal;
+}
+
+export function openContactMissingModal({ settings, records, gradingRecords, state = {} } = {}) {
+    const modal = ensureContactMissingModalElement();
+    const st = settings || { groups: [], students: [], subjects: [], assignments: [] };
+    const recs = records || [];
+    const gradingRecs = gradingRecords || [];
+
+    const listEl = document.getElementById('archivedContactMissingList');
+    const filtersEl = document.getElementById('archivedContactMissingFilters');
+    const metaEl = document.getElementById('archivedContactMissingMeta');
+    const viewStudentBtn = document.getElementById('acmViewStudentBtn');
+    const viewDateBtn = document.getElementById('acmViewDateBtn');
+    const copyBtn = document.getElementById('copyArchivedContactMissingBtn');
+    const closeBtn = document.getElementById('cmCloseBtn');
+
+    if (closeBtn) {
+        closeBtn.onclick = () => { modal.style.display = 'none'; };
+    }
+
+    const renderContent = () => {
+        const archivesLoaded = !!(state.archivesLoaded || (Array.isArray(state.archiveDocsList) && state.archiveDocsList.length));
+        if (!archivesLoaded) {
+            if (metaEl) metaEl.textContent = '';
+            if (filtersEl) filtersEl.innerHTML = '';
+            if (listEl) listEl.innerHTML = '<p class="empty-hint" style="padding:18px 10px;">載入已封存聯絡簿紀錄中…</p>';
+            return;
+        }
+
+        const summary = computeArchivedContactMissingSummary({
+            settings: st,
+            records: recs,
+            gradingRecords: gradingRecs,
+            archiveDocsList: state.archiveDocsList || null,
+            archiveDocsMap: state.archiveDocsMap || {},
+            extraPastAssignments: state.extraPastAssignments || {}
+        });
+
+        if (metaEl) {
+            const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
+            metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆已封存聯絡簿${cutoffHint}`;
+        }
+
+        if (filtersEl) {
+            const filterDefs = [
+                { key: 'all', label: `全部 (${summary.totals.studentCount}人)` },
+                { key: 'missing', label: `未繳 (${summary.totals.missing})` },
+                { key: 'unsigned', label: `未簽 (${summary.totals.unsigned})` },
+                { key: 'notWritten', label: `沒寫任務 (${summary.totals.notWritten})` },
+                { key: 'uncorrected', label: `未訂正 (${summary.totals.uncorrected})` }
+            ];
+            filtersEl.innerHTML = filterDefs.map(f =>
+                `<button type="button" class="contact-filter-btn ${archivedContactFilter === f.key ? 'active' : ''}" data-acm-filter="${f.key}">${escapeHtml(f.label)}</button>`
+            ).join('');
+            filtersEl.querySelectorAll('[data-acm-filter]').forEach(btn => {
+                btn.onclick = () => {
+                    archivedContactFilter = btn.getAttribute('data-acm-filter') || 'all';
+                    renderContent();
+                };
+            });
+        }
+
+        if (viewStudentBtn) {
+            viewStudentBtn.className = 'btn small' + (archivedContactViewMode === 'student' ? '' : ' outline');
+            viewStudentBtn.onclick = () => {
+                archivedContactViewMode = 'student';
+                renderContent();
+            };
+        }
+        if (viewDateBtn) {
+            viewDateBtn.className = 'btn small' + (archivedContactViewMode === 'date' ? '' : ' outline');
+            viewDateBtn.onclick = () => {
+                archivedContactViewMode = 'date';
+                renderContent();
+            };
+        }
+        if (copyBtn) {
+            copyBtn.onclick = async () => {
+                const reportText = formatArchivedContactMissingReport(summary, {
+                    className: st.className || '608',
+                    filter: archivedContactFilter
+                });
+                try {
+                    await navigator.clipboard.writeText(reportText);
+                    showAlert('已複製已封存聯絡簿缺漏清單！');
+                } catch (e) {
+                    showAlert(reportText);
+                }
+            };
+        }
+
+        const emptyLabelMap = {
+            all: '目前無已封存聯絡簿缺漏紀錄',
+            missing: '目前無已封存聯絡簿未繳紀錄',
+            unsigned: '目前無已封存聯絡簿未簽紀錄',
+            notWritten: '目前無已封存聯絡簿沒寫任務紀錄',
+            uncorrected: '目前無已封存聯絡簿未訂正紀錄'
+        };
+
+        const renderTagSpan = tag => {
+            if (tag === '未繳') return '<span class="contact-tag-missing">未繳</span>';
+            if (tag === '未簽') return '<span class="contact-tag-unsigned">未簽</span>';
+            if (tag === '沒寫任務') return '<span class="contact-tag-not-written">沒寫任務</span>';
+            if (tag === '未訂正') return '<span class="contact-tag-uncorrected">未訂正</span>';
+            return escapeHtml(tag);
+        };
+
+        if (!listEl) return;
+
+        if (archivedContactViewMode === 'date') {
+            const blocks = (summary.dateGroups || []).map(dg => {
+                const rows = [];
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && dg.missingNames.length) {
+                    rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-missing">未繳</span>：${dg.missingNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && dg.unsignedNames.length) {
+                    rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-unsigned">未簽</span>：${dg.unsignedNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && dg.notWrittenNames.length) {
+                    rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-not-written">沒寫任務</span>：${dg.notWrittenNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && dg.uncorrectedNames.length) {
+                    rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-uncorrected">未訂正</span>：${dg.uncorrectedNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                }
+                if (!rows.length) return '';
+                const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '已封存聯絡簿');
+                return `<div class="contact-missing-item">
+                    <div class="contact-missing-head" style="margin-bottom:2px;"><strong>${titleDate}</strong></div>
+                    ${rows.join('')}
+                </div>`;
+            }).filter(Boolean);
+
+            listEl.innerHTML = blocks.length
+                ? blocks.join('')
+                : `<p class="empty-hint" style="padding:18px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
+            return;
+        }
+
+        const studentBlocks = (summary.students || []).map(stItem => {
+            const matchedDates = (stItem.dateItems || []).map(it => {
+                let tags = it.tags;
+                if (archivedContactFilter === 'missing') tags = it.missing ? ['未繳'] : [];
+                else if (archivedContactFilter === 'unsigned') tags = it.unsigned ? ['未簽'] : [];
+                else if (archivedContactFilter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
+                else if (archivedContactFilter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
+                if (!tags.length) return '';
+                const dateText = escapeHtml(it.shortDate || it.dateLabel || '已封存');
+                const leaveBadge = it.isLeave ? '<span style="color:#7b5ea7;font-size:0.9em;">(請假)</span>' : '';
+                return `<span class="contact-date-chip"><strong>${dateText}</strong>：${tags.map(renderTagSpan).join('・')}${leaveBadge}</span>`;
+            }).filter(Boolean);
+
+            if (!matchedDates.length) return '';
+
+            const pills = [];
+            if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && stItem.missingItems.length) {
+                pills.push(`<span class="stats-pill missing">未繳 ${stItem.missingItems.length}</span>`);
+            }
+            if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && stItem.unsignedItems.length) {
+                pills.push(`<span class="stats-pill unsigned">未簽 ${stItem.unsignedItems.length}</span>`);
+            }
+            if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && stItem.notWrittenItems.length) {
+                pills.push(`<span class="stats-pill not-written">沒寫任務 ${stItem.notWrittenItems.length}</span>`);
+            }
+            if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && stItem.uncorrectedItems.length) {
+                pills.push(`<span class="stats-pill leave" style="font-weight:normal;">未訂正 ${stItem.uncorrectedItems.length}</span>`);
+            }
+
+            return `<div class="contact-missing-item">
+                <div class="contact-missing-head">
+                    <strong style="font-size:1em;">${escapeHtml(stItem.displayName)}</strong>
+                    ${pills.join('')}
+                </div>
+                <div class="contact-missing-dates">${matchedDates.join('')}</div>
+            </div>`;
+        }).filter(Boolean);
+
+        listEl.innerHTML = studentBlocks.length
+            ? studentBlocks.join('')
+            : `<p class="empty-hint" style="padding:18px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
+    };
+
+    renderContent();
     modal.style.display = 'flex';
 }
 
