@@ -964,6 +964,213 @@ export function computeGlobalPopupLists({
     return { missingBlocks, uncorrectedBlocks, unsignedBlocks };
 }
 
+function formatShortContactDate(isoDate, dateLabel) {
+    const iso = String(isoDate || '').trim();
+    const mIso = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (mIso) return `${Number(mIso[2])}/${Number(mIso[3])}`;
+    const lbl = String(dateLabel || '').trim();
+    const mLbl = lbl.match(/^\d{4}[/-](\d{1,2})[/-](\d{1,2})$/);
+    if (mLbl) return `${Number(mLbl[1])}/${Number(mLbl[2])}`;
+    return lbl || '';
+}
+
+/**
+ * 彙整「已封存聯絡簿」的未繳、未簽、沒寫任務、未訂正清單
+ * 讓老師在聯絡簿封存後也能一眼掌握每位學生各日期的缺漏項目
+ */
+export function computeArchivedContactMissingSummary({
+    settings = {},
+    records = [],
+    gradingRecords = [],
+    archiveDocsList = null,
+    archiveDocsMap = {},
+    extraPastAssignments = {}
+} = {}) {
+    const students = sortBySeat((settings && settings.students) || []);
+    const cutoff = (settings && settings.midtermCutoffDate) ? String(settings.midtermCutoffDate).trim() : '';
+
+    const archivedContactEntries = collectUnifiedAssignmentEntries({
+        settings,
+        records,
+        gradingRecords,
+        archiveDocsList,
+        archiveDocsMap,
+        extraPastAssignments
+    }).filter(e => {
+        const isContact = e.name === '聯絡簿每日任務' || (e.name && e.name.includes('聯絡簿')) || e.subjectName === '聯絡簿';
+        if (!isContact || e.isActiveContact || !e.archiveDoc) return false;
+        if (cutoff && e.isoDate && e.isoDate <= cutoff) return false;
+        return true;
+    });
+
+    const studentMap = new Map();
+    const studentList = students.map(s => {
+        const sName = String(s.name || '').trim();
+        const hasSeatPrefix = s.seat != null && s.seat !== '' && !sName.startsWith(String(s.seat));
+        const displayName = hasSeatPrefix ? `${s.seat}號 ${sName}` : sName;
+        const obj = {
+            studentId: s.id,
+            studentName: s.name,
+            seat: s.seat,
+            displayName,
+            missingItems: [],
+            unsignedItems: [],
+            notWrittenItems: [],
+            uncorrectedItems: [],
+            dateItems: []
+        };
+        studentMap.set(s.id, obj);
+        return obj;
+    });
+
+    const dateGroups = [];
+
+    archivedContactEntries.forEach(entry => {
+        const id = entry.assignmentId;
+        const archDoc = entry.archiveDoc;
+        const shortDate = formatShortContactDate(entry.isoDate, entry.dateLabel);
+        const dg = {
+            entryKey: entry.entryKey,
+            assignmentId: id,
+            archiveDocId: entry.archiveDocId || (archDoc ? (archDoc._id || archDoc.id || '') : ''),
+            dateLabel: entry.dateLabel || '',
+            shortDate,
+            isoDate: entry.isoDate || '',
+            missingNames: [],
+            unsignedNames: [],
+            notWrittenNames: [],
+            uncorrectedNames: []
+        };
+
+        students.forEach(s => {
+            if (isPulledOut(s, entry.subjectName, entry.name)) return;
+            const archRec = archDoc && (archDoc.records || []).find(r => r.studentId === s.id && r.assignmentId === id);
+            if (archRec && archRec.pulledOut) return;
+
+            const liveRec = entry.useLive ? (records || []).find(r => r.studentId === s.id && r.assignmentId === id) : null;
+            const liveG = entry.useLive ? (gradingRecords || []).find(x => x.studentId === s.id && x.assignmentId === id) : null;
+
+            const status = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
+            const signStatus = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
+            const correctness = (liveG && liveG.correctness !== undefined) ? liveG.correctness : (archRec ? (archRec.correctness || '') : '');
+            const isCorrected = (liveG && liveG.corrected !== undefined) ? !!liveG.corrected : (archRec ? !!archRec.corrected : false);
+            const isLeave = isRecordLeave(liveRec, archRec);
+
+            const isMissing = (status !== '已繳') && correctness !== '遺失';
+            const isUnsigned = signStatus !== '已簽名';
+            const isNotWritten = correctness === '沒寫任務';
+            const isUncorrected = correctness === '有錯' && !isCorrected;
+
+            if (!isMissing && !isUnsigned && !isNotWritten && !isUncorrected) return;
+
+            const tags = [];
+            if (isMissing) tags.push('未繳');
+            if (isUnsigned) tags.push('未簽');
+            if (isNotWritten) tags.push('沒寫任務');
+            if (isUncorrected) tags.push('未訂正');
+
+            const stObj = studentMap.get(s.id);
+            const item = {
+                entryKey: entry.entryKey,
+                assignmentId: id,
+                archiveDocId: dg.archiveDocId,
+                dateLabel: dg.dateLabel,
+                shortDate,
+                isoDate: dg.isoDate,
+                isLeave,
+                missing: isMissing,
+                unsigned: isUnsigned,
+                notWritten: isNotWritten,
+                uncorrected: isUncorrected,
+                tags
+            };
+            stObj.dateItems.push(item);
+            if (isMissing) {
+                stObj.missingItems.push(item);
+                dg.missingNames.push(stObj.displayName);
+            }
+            if (isUnsigned) {
+                stObj.unsignedItems.push(item);
+                dg.unsignedNames.push(stObj.displayName);
+            }
+            if (isNotWritten) {
+                stObj.notWrittenItems.push(item);
+                dg.notWrittenNames.push(stObj.displayName);
+            }
+            if (isUncorrected) {
+                stObj.uncorrectedItems.push(item);
+                dg.uncorrectedNames.push(stObj.displayName);
+            }
+        });
+
+        if (dg.missingNames.length || dg.unsignedNames.length || dg.notWrittenNames.length || dg.uncorrectedNames.length) {
+            dateGroups.push(dg);
+        }
+    });
+
+    const filteredStudents = studentList.filter(x => x.dateItems.length > 0);
+    const totals = filteredStudents.reduce((acc, stItem) => {
+        acc.missing += stItem.missingItems.length;
+        acc.unsigned += stItem.unsignedItems.length;
+        acc.notWritten += stItem.notWrittenItems.length;
+        acc.uncorrected += stItem.uncorrectedItems.length;
+        return acc;
+    }, {
+        studentCount: filteredStudents.length,
+        missing: 0,
+        unsigned: 0,
+        notWritten: 0,
+        uncorrected: 0
+    });
+
+    return {
+        archiveCount: archivedContactEntries.length,
+        cutoffDate: cutoff,
+        students: filteredStudents,
+        dateGroups,
+        totals
+    };
+}
+
+/**
+ * 將已封存聯絡簿缺漏彙總格式化為可複製的純文字名單
+ */
+export function formatArchivedContactMissingReport(summary, { className = '', filter = 'all' } = {}) {
+    const filterLabelMap = {
+        all: '全部缺漏',
+        missing: '未繳',
+        unsigned: '未簽',
+        notWritten: '沒寫任務',
+        uncorrected: '未訂正'
+    };
+    const filterLabel = filterLabelMap[filter] || '全部缺漏';
+    const title = `【${className ? className + ' ' : ''}已封存聯絡簿缺漏清單（${filterLabel}）】`;
+
+    const students = (summary && summary.students) || [];
+    const lines = [];
+    students.forEach(stItem => {
+        const matchedDates = (stItem.dateItems || []).map(it => {
+            let tags = it.tags;
+            if (filter === 'missing') tags = it.missing ? ['未繳'] : [];
+            else if (filter === 'unsigned') tags = it.unsigned ? ['未簽'] : [];
+            else if (filter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
+            else if (filter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
+            if (!tags.length) return null;
+            const dateText = it.shortDate || it.dateLabel || '已封存';
+            const leaveSuffix = it.isLeave ? '・請假' : '';
+            return `${dateText}（${tags.join('、')}${leaveSuffix}）`;
+        }).filter(Boolean);
+        if (matchedDates.length) {
+            lines.push(`${stItem.displayName}：${matchedDates.join('、')}`);
+        }
+    });
+
+    if (!lines.length) {
+        return `${title}\n目前無已封存聯絡簿缺漏紀錄。`;
+    }
+    return `${title}\n${lines.join('\n')}`;
+}
+
 /**
  * 期中/期末作業成績結算：統計每位學生的「一般補繳 / 一般缺交」與「因請假補繳 / 因請假缺交（另外算）」
  */

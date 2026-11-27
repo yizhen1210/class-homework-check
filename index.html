@@ -216,6 +216,23 @@
         .stats-pill.missing { background: rgba(196,103,79,0.14); color: var(--danger); border: 1px solid var(--danger); }
         .stats-pill.clean { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
         .stats-pill.leave { background: rgba(123,94,167,0.15); color: #7b5ea7; border: 1px solid #7b5ea7; font-weight: bold; }
+        .stats-pill.unsigned { background: rgba(213,133,18,0.15); color: #b86b00; border: 1px solid #d58512; }
+        .stats-pill.not-written { background: rgba(213,195,141,0.28); color: #5e4a1a; border: 1px solid #bfa96d; }
+
+        .contact-missing-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+        .contact-missing-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .contact-filter-btn { padding: 4px 12px; border-radius: 50px; border: 1.5px solid var(--line); background: var(--surface); color: var(--text); font-family: inherit; font-size: 0.85em; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+        .contact-filter-btn:hover { border-color: var(--accent); }
+        .contact-filter-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+        .contact-missing-item { background: #fafaf7; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+        .contact-missing-item:last-child { margin-bottom: 0; }
+        .contact-missing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+        .contact-missing-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+        .contact-date-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 0.84em; line-height: 1.4; }
+        .contact-tag-missing { color: var(--danger); font-weight: 500; }
+        .contact-tag-unsigned { color: #b86b00; font-weight: 500; }
+        .contact-tag-not-written { color: #5e4a1a; font-weight: 500; }
+        .contact-tag-uncorrected { color: #7b5ea7; font-weight: 500; }
         
         .pulled-out-pill { display: inline-block; padding: 6px 16px; font-size: 0.9em; color: var(--muted); }
         .cell-pulled-out { display: inline-block; padding: 6px 14px; font-size: 0.85em; color: var(--muted); }
@@ -607,6 +624,7 @@
                 gradingRecords = gradingRecords.filter(g => !orphanAids.has(g.assignmentId) && (!g.assignmentName || !g.assignmentName.includes('國複A卷')));
                 records = records.filter(r => !orphanAids.has(r.assignmentId) && (!r.assignmentName || !r.assignmentName.includes('國複A卷')));
                 renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
             }
         }
 
@@ -670,6 +688,7 @@
 
                 if(changedAny){
                     renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                 }
             }, err => console.warn('POINT_LOGS_LISTENER_ERROR', err));
         }
@@ -836,6 +855,7 @@
                 window.__archivesLoaded = true;
                 window.__archiveDocsLoaded = true;
                 renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                 if (typeof window.__renderArchivesListFromAuto === 'function') {
                     window.__renderArchivesListFromAuto(nextList);
                 }
@@ -1626,6 +1646,206 @@
             });
 
             return { missingBlocks, uncorrectedBlocks, unsignedBlocks };
+        }
+
+        function formatShortContactDate(isoDate, dateLabel) {
+            const iso = String(isoDate || '').trim();
+            const mIso = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (mIso) return `${Number(mIso[2])}/${Number(mIso[3])}`;
+            const lbl = String(dateLabel || '').trim();
+            const mLbl = lbl.match(/^\d{4}[/-](\d{1,2})[/-](\d{1,2})$/);
+            if (mLbl) return `${Number(mLbl[1])}/${Number(mLbl[2])}`;
+            return lbl || '';
+        }
+
+        function computeArchivedContactMissingSummary({
+            settings = {},
+            records = [],
+            gradingRecords = [],
+            archiveDocsList = null,
+            archiveDocsMap = {},
+            extraPastAssignments = {}
+        } = {}) {
+            const students = sortBySeat((settings && settings.students) || []);
+            const cutoff = (settings && settings.midtermCutoffDate) ? String(settings.midtermCutoffDate).trim() : '';
+
+            const archivedContactEntries = collectUnifiedAssignmentEntries({
+                settings,
+                records,
+                gradingRecords,
+                archiveDocsList,
+                archiveDocsMap,
+                extraPastAssignments
+            }).filter(e => {
+                const isContact = e.name === '聯絡簿每日任務' || (e.name && e.name.includes('聯絡簿')) || e.subjectName === '聯絡簿';
+                if (!isContact || e.isActiveContact || !e.archiveDoc) return false;
+                if (cutoff && e.isoDate && e.isoDate <= cutoff) return false;
+                return true;
+            });
+
+            const studentMap = new Map();
+            const studentList = students.map(s => {
+                const sName = String(s.name || '').trim();
+                const hasSeatPrefix = s.seat != null && s.seat !== '' && !sName.startsWith(String(s.seat));
+                const displayName = hasSeatPrefix ? `${s.seat}號 ${sName}` : sName;
+                const obj = {
+                    studentId: s.id,
+                    studentName: s.name,
+                    seat: s.seat,
+                    displayName,
+                    missingItems: [],
+                    unsignedItems: [],
+                    notWrittenItems: [],
+                    uncorrectedItems: [],
+                    dateItems: []
+                };
+                studentMap.set(s.id, obj);
+                return obj;
+            });
+
+            const dateGroups = [];
+
+            archivedContactEntries.forEach(entry => {
+                const id = entry.assignmentId;
+                const archDoc = entry.archiveDoc;
+                const shortDate = formatShortContactDate(entry.isoDate, entry.dateLabel);
+                const dg = {
+                    entryKey: entry.entryKey,
+                    assignmentId: id,
+                    archiveDocId: entry.archiveDocId || (archDoc ? (archDoc._id || archDoc.id || '') : ''),
+                    dateLabel: entry.dateLabel || '',
+                    shortDate,
+                    isoDate: entry.isoDate || '',
+                    missingNames: [],
+                    unsignedNames: [],
+                    notWrittenNames: [],
+                    uncorrectedNames: []
+                };
+
+                students.forEach(s => {
+                    if (isPulledOut(s, entry.subjectName, entry.name)) return;
+                    const archRec = archDoc && (archDoc.records || []).find(r => r.studentId === s.id && r.assignmentId === id);
+                    if (archRec && archRec.pulledOut) return;
+
+                    const liveRec = entry.useLive ? (records || []).find(r => r.studentId === s.id && r.assignmentId === id) : null;
+                    const liveG = entry.useLive ? (gradingRecords || []).find(x => x.studentId === s.id && x.assignmentId === id) : null;
+
+                    const status = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
+                    const signStatus = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
+                    const correctness = (liveG && liveG.correctness !== undefined) ? liveG.correctness : (archRec ? (archRec.correctness || '') : '');
+                    const isCorrected = (liveG && liveG.corrected !== undefined) ? !!liveG.corrected : (archRec ? !!archRec.corrected : false);
+                    const isLeave = isRecordLeave(liveRec, archRec);
+
+                    const isMissing = (status !== '已繳') && correctness !== '遺失';
+                    const isUnsigned = signStatus !== '已簽名';
+                    const isNotWritten = correctness === '沒寫任務';
+                    const isUncorrected = correctness === '有錯' && !isCorrected;
+
+                    if (!isMissing && !isUnsigned && !isNotWritten && !isUncorrected) return;
+
+                    const tags = [];
+                    if (isMissing) tags.push('未繳');
+                    if (isUnsigned) tags.push('未簽');
+                    if (isNotWritten) tags.push('沒寫任務');
+                    if (isUncorrected) tags.push('未訂正');
+
+                    const stObj = studentMap.get(s.id);
+                    const item = {
+                        entryKey: entry.entryKey,
+                        assignmentId: id,
+                        archiveDocId: dg.archiveDocId,
+                        dateLabel: dg.dateLabel,
+                        shortDate,
+                        isoDate: dg.isoDate,
+                        isLeave,
+                        missing: isMissing,
+                        unsigned: isUnsigned,
+                        notWritten: isNotWritten,
+                        uncorrected: isUncorrected,
+                        tags
+                    };
+                    stObj.dateItems.push(item);
+                    if (isMissing) {
+                        stObj.missingItems.push(item);
+                        dg.missingNames.push(stObj.displayName);
+                    }
+                    if (isUnsigned) {
+                        stObj.unsignedItems.push(item);
+                        dg.unsignedNames.push(stObj.displayName);
+                    }
+                    if (isNotWritten) {
+                        stObj.notWrittenItems.push(item);
+                        dg.notWrittenNames.push(stObj.displayName);
+                    }
+                    if (isUncorrected) {
+                        stObj.uncorrectedItems.push(item);
+                        dg.uncorrectedNames.push(stObj.displayName);
+                    }
+                });
+
+                if (dg.missingNames.length || dg.unsignedNames.length || dg.notWrittenNames.length || dg.uncorrectedNames.length) {
+                    dateGroups.push(dg);
+                }
+            });
+
+            const filteredStudents = studentList.filter(x => x.dateItems.length > 0);
+            const totals = filteredStudents.reduce((acc, stItem) => {
+                acc.missing += stItem.missingItems.length;
+                acc.unsigned += stItem.unsignedItems.length;
+                acc.notWritten += stItem.notWrittenItems.length;
+                acc.uncorrected += stItem.uncorrectedItems.length;
+                return acc;
+            }, {
+                studentCount: filteredStudents.length,
+                missing: 0,
+                unsigned: 0,
+                notWritten: 0,
+                uncorrected: 0
+            });
+
+            return {
+                archiveCount: archivedContactEntries.length,
+                cutoffDate: cutoff,
+                students: filteredStudents,
+                dateGroups,
+                totals
+            };
+        }
+
+        function formatArchivedContactMissingReport(summary, { className = '', filter = 'all' } = {}) {
+            const filterLabelMap = {
+                all: '全部缺漏',
+                missing: '未繳',
+                unsigned: '未簽',
+                notWritten: '沒寫任務',
+                uncorrected: '未訂正'
+            };
+            const filterLabel = filterLabelMap[filter] || '全部缺漏';
+            const title = `【${className ? className + ' ' : ''}已封存聯絡簿缺漏清單（${filterLabel}）】`;
+
+            const students = (summary && summary.students) || [];
+            const lines = [];
+            students.forEach(stItem => {
+                const matchedDates = (stItem.dateItems || []).map(it => {
+                    let tags = it.tags;
+                    if (filter === 'missing') tags = it.missing ? ['未繳'] : [];
+                    else if (filter === 'unsigned') tags = it.unsigned ? ['未簽'] : [];
+                    else if (filter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
+                    else if (filter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
+                    if (!tags.length) return null;
+                    const dateText = it.shortDate || it.dateLabel || '已封存';
+                    const leaveSuffix = it.isLeave ? '・請假' : '';
+                    return `${dateText}（${tags.join('、')}${leaveSuffix}）`;
+                }).filter(Boolean);
+                if (matchedDates.length) {
+                    lines.push(`${stItem.displayName}：${matchedDates.join('、')}`);
+                }
+            });
+
+            if (!lines.length) {
+                return `${title}\n目前無已封存聯絡簿缺漏紀錄。`;
+            }
+            return `${title}\n${lines.join('\n')}`;
         }
 
         function resolveStatsSubjectName(rawSubj, assignmentName, archRec, liveRec, subjects = []) {
@@ -2527,10 +2747,181 @@
                 <span class="row-slot-icon"><button type="button" class="grade-btn ${dGrade==='沒寫任務'?'active g-lost':''}" data-daily-grade="沒寫任務" title="沒寫任務">－</button></span>
             </div>`;
         }
+        let archivedContactFilter = 'all';
+        let archivedContactViewMode = 'student';
+
+        function renderArchivedContactMissingSection(recs, gradingRecs, st) {
+            const listEl = $('archivedContactMissingList');
+            const filtersEl = $('archivedContactMissingFilters');
+            const metaEl = $('archivedContactMissingMeta');
+            const viewStudentBtn = $('acmViewStudentBtn');
+            const viewDateBtn = $('acmViewDateBtn');
+            const copyBtn = $('copyArchivedContactMissingBtn');
+            if (!listEl) return;
+
+            const archivesLoadedFlag = !!(window.__archivesLoaded || window.__archiveDocsLoaded || (Array.isArray(window.__archiveDocsList) && window.__archiveDocsList.length));
+            if (!archivesLoadedFlag) {
+                if (metaEl) metaEl.textContent = '';
+                if (filtersEl) filtersEl.innerHTML = '';
+                listEl.innerHTML = '<p class="empty-hint" style="padding:14px 10px;">載入已封存聯絡簿紀錄中…</p>';
+                return;
+            }
+
+            const summary = computeArchivedContactMissingSummary({
+                settings: st,
+                records: recs,
+                gradingRecords: gradingRecs,
+                archiveDocsList: window.__archiveDocsList || null,
+                archiveDocsMap: window.__archiveDocsMap || {},
+                extraPastAssignments: window.__extraPastAssignments || {}
+            });
+
+            if (metaEl) {
+                const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
+                metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆已封存聯絡簿${cutoffHint}`;
+            }
+
+            if (filtersEl) {
+                const filterDefs = [
+                    { key: 'all', label: `全部 (${summary.totals.studentCount}人)` },
+                    { key: 'missing', label: `未繳 (${summary.totals.missing})` },
+                    { key: 'unsigned', label: `未簽 (${summary.totals.unsigned})` },
+                    { key: 'notWritten', label: `沒寫任務 (${summary.totals.notWritten})` },
+                    { key: 'uncorrected', label: `未訂正 (${summary.totals.uncorrected})` }
+                ];
+                filtersEl.innerHTML = filterDefs.map(f =>
+                    `<button type="button" class="contact-filter-btn ${archivedContactFilter === f.key ? 'active' : ''}" data-acm-filter="${f.key}">${escapeHtml(f.label)}</button>`
+                ).join('');
+                filtersEl.querySelectorAll('[data-acm-filter]').forEach(btn => {
+                    btn.onclick = () => {
+                        archivedContactFilter = btn.getAttribute('data-acm-filter') || 'all';
+                        renderArchivedContactMissingSection(recs, gradingRecs, st);
+                    };
+                });
+            }
+
+            if (viewStudentBtn) {
+                viewStudentBtn.className = 'btn small' + (archivedContactViewMode === 'student' ? '' : ' outline');
+                viewStudentBtn.onclick = () => {
+                    archivedContactViewMode = 'student';
+                    renderArchivedContactMissingSection(recs, gradingRecs, st);
+                };
+            }
+            if (viewDateBtn) {
+                viewDateBtn.className = 'btn small' + (archivedContactViewMode === 'date' ? '' : ' outline');
+                viewDateBtn.onclick = () => {
+                    archivedContactViewMode = 'date';
+                    renderArchivedContactMissingSection(recs, gradingRecs, st);
+                };
+            }
+            if (copyBtn) {
+                copyBtn.onclick = async () => {
+                    const reportText = formatArchivedContactMissingReport(summary, {
+                        className: st.className || '608',
+                        filter: archivedContactFilter
+                    });
+                    try {
+                        await navigator.clipboard.writeText(reportText);
+                        window.showAlert('已複製已封存聯絡簿缺漏清單！');
+                    } catch (e) {
+                        window.showAlert(reportText);
+                    }
+                };
+            }
+
+            const emptyLabelMap = {
+                all: '目前無已封存聯絡簿缺漏紀錄',
+                missing: '目前無已封存聯絡簿未繳紀錄',
+                unsigned: '目前無已封存聯絡簿未簽紀錄',
+                notWritten: '目前無已封存聯絡簿沒寫任務紀錄',
+                uncorrected: '目前無已封存聯絡簿未訂正紀錄'
+            };
+
+            const renderTagSpan = tag => {
+                if (tag === '未繳') return '<span class="contact-tag-missing">未繳</span>';
+                if (tag === '未簽') return '<span class="contact-tag-unsigned">未簽</span>';
+                if (tag === '沒寫任務') return '<span class="contact-tag-not-written">沒寫任務</span>';
+                if (tag === '未訂正') return '<span class="contact-tag-uncorrected">未訂正</span>';
+                return escapeHtml(tag);
+            };
+
+            if (archivedContactViewMode === 'date') {
+                const blocks = (summary.dateGroups || []).map(dg => {
+                    const rows = [];
+                    if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && dg.missingNames.length) {
+                        rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-missing">未繳</span>：${dg.missingNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                    }
+                    if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && dg.unsignedNames.length) {
+                        rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-unsigned">未簽</span>：${dg.unsignedNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                    }
+                    if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && dg.notWrittenNames.length) {
+                        rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-not-written">沒寫任務</span>：${dg.notWrittenNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                    }
+                    if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && dg.uncorrectedNames.length) {
+                        rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-uncorrected">未訂正</span>：${dg.uncorrectedNames.map(n => escapeHtml(n)).join('、')}</div>`);
+                    }
+                    if (!rows.length) return '';
+                    const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '已封存聯絡簿');
+                    return `<div class="contact-missing-item">
+                        <div class="contact-missing-head" style="margin-bottom:2px;"><strong>${titleDate}</strong></div>
+                        ${rows.join('')}
+                    </div>`;
+                }).filter(Boolean);
+
+                listEl.innerHTML = blocks.length
+                    ? blocks.join('')
+                    : `<p class="empty-hint" style="padding:14px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
+                return;
+            }
+
+            const studentBlocks = (summary.students || []).map(stItem => {
+                const matchedDates = (stItem.dateItems || []).map(it => {
+                    let tags = it.tags;
+                    if (archivedContactFilter === 'missing') tags = it.missing ? ['未繳'] : [];
+                    else if (archivedContactFilter === 'unsigned') tags = it.unsigned ? ['未簽'] : [];
+                    else if (archivedContactFilter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
+                    else if (archivedContactFilter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
+                    if (!tags.length) return '';
+                    const dateText = escapeHtml(it.shortDate || it.dateLabel || '已封存');
+                    const leaveBadge = it.isLeave ? '<span style="color:#7b5ea7;font-size:0.9em;">(請假)</span>' : '';
+                    return `<span class="contact-date-chip"><strong>${dateText}</strong>：${tags.map(renderTagSpan).join('・')}${leaveBadge}</span>`;
+                }).filter(Boolean);
+
+                if (!matchedDates.length) return '';
+
+                const pills = [];
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'missing') && stItem.missingItems.length) {
+                    pills.push(`<span class="stats-pill missing">未繳 ${stItem.missingItems.length}</span>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'unsigned') && stItem.unsignedItems.length) {
+                    pills.push(`<span class="stats-pill unsigned">未簽 ${stItem.unsignedItems.length}</span>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'notWritten') && stItem.notWrittenItems.length) {
+                    pills.push(`<span class="stats-pill not-written">沒寫任務 ${stItem.notWrittenItems.length}</span>`);
+                }
+                if ((archivedContactFilter === 'all' || archivedContactFilter === 'uncorrected') && stItem.uncorrectedItems.length) {
+                    pills.push(`<span class="stats-pill leave" style="font-weight:normal;">未訂正 ${stItem.uncorrectedItems.length}</span>`);
+                }
+
+                return `<div class="contact-missing-item">
+                    <div class="contact-missing-head">
+                        <strong style="font-size:1em;">${escapeHtml(stItem.displayName)}</strong>
+                        ${pills.join('')}
+                    </div>
+                    <div class="contact-missing-dates">${matchedDates.join('')}</div>
+                </div>`;
+            }).filter(Boolean);
+
+            listEl.innerHTML = studentBlocks.length
+                ? studentBlocks.join('')
+                : `<p class="empty-hint" style="padding:14px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
+        }
+
         function renderContactTab(recs, gradingRecs, st){
             const panel = $('tabContact');
             if(!panel) return;
             recs = recs || []; gradingRecs = gradingRecs || []; st = st || { groups:[], students:[], subjects:[], assignments:[] };
+            renderArchivedContactMissingSection(recs, gradingRecs, st);
             const dailyAsg = st.assignments.find(a => a.name === '聯絡簿每日任務');
             const dailyBox = $('dailyQuickGradeList');
             $('contactViewSeatBtn').className = 'btn small' + (contactViewMode==='seat' ? '' : ' outline');
@@ -4097,6 +4488,7 @@
 
                         renderStatsContent();
                         renderGradingTab(gradingRecords, records, st);
+                        renderContactTab(records, gradingRecords, st);
 
                         if (!collidesWithActiveContact) {
                             await adminSetStatus(payload);
@@ -4357,6 +4749,23 @@
                 <div id="tabContact" class="tab-panel" style="display:none">
                     <div class="card">
                         <div id="contactStatCards" class="stat-cards" style="grid-template-columns:repeat(4,1fr)"></div>
+                    </div>
+                    <div class="card" id="archivedContactMissingCard">
+                        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                            <h2 style="margin:0;">已封存聯絡簿缺漏清單 <button class="btn small outline" id="toggleArchivedContactMissingBtn" style="margin-left:8px;font-weight:normal">收合</button></h2>
+                            <span id="archivedContactMissingMeta" style="font-size:0.85em; color:var(--muted);"></span>
+                        </div>
+                        <div id="archivedContactMissingBody">
+                            <div class="contact-missing-toolbar">
+                                <div class="contact-missing-filters" id="archivedContactMissingFilters"></div>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                                    <button type="button" class="btn small" id="acmViewStudentBtn">依學生</button>
+                                    <button type="button" class="btn small outline" id="acmViewDateBtn">依日期</button>
+                                    <button type="button" class="btn small outline" id="copyArchivedContactMissingBtn">複製缺漏名單</button>
+                                </div>
+                            </div>
+                            <div id="archivedContactMissingList"></div>
+                        </div>
                     </div>
                     <div class="card">
                         <h2>聯絡簿每日批改</h2>
@@ -4858,6 +5267,7 @@
                             }
                             renderArchiveDetail(item);
                             renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                             await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e=>console.warn(e));
                             if (!collides) {
                                 await adminSetStatus(payload);
@@ -4897,6 +5307,7 @@
                             }
                             renderArchiveDetail(item);
                             renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                             await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e=>console.warn(e));
                             if (!collides) {
                                 await adminSetStatus(payload);
@@ -4941,6 +5352,7 @@
                             }
                             renderArchiveDetail(item);
                             renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                             await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e=>console.warn(e));
                             if (!collides) {
                                 await adminSetStatus(payload);
@@ -4983,6 +5395,7 @@
                             }
                             renderArchiveDetail(item);
                             renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                             await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e=>console.warn(e));
                             if (!collides) {
                                 await adminSetStatus(payload);
@@ -5024,6 +5437,7 @@
                             }
                             renderArchiveDetail(item);
                             renderGradingTab(gradingRecords, records, settings);
+                renderContactTab(records, gradingRecords, settings);
                             await setDoc(doc(db, 'archives', item.id), { records: updatedRecords }, { merge: true }).catch(e=>console.warn(e));
                             if (!collides) {
                                 await adminSetStatus(payload);
@@ -5207,6 +5621,16 @@
                 body.style.display = show ? 'block' : 'none';
                 $('toggleArchivedGradingBtn').textContent = show ? '收合' : '展開';
             };
+            const toggleArchivedContactMissingBtn = $('toggleArchivedContactMissingBtn');
+            if (toggleArchivedContactMissingBtn) {
+                toggleArchivedContactMissingBtn.onclick = () => {
+                    const body = $('archivedContactMissingBody');
+                    if (!body) return;
+                    const show = body.style.display === 'none';
+                    body.style.display = show ? 'block' : 'none';
+                    toggleArchivedContactMissingBtn.textContent = show ? '收合' : '展開';
+                };
+            }
             $('contactViewSeatBtn').onclick = () => { contactViewMode = 'seat'; renderContactTab(records, gradingRecords, settings || st); };
             $('contactViewGroupBtn').onclick = () => { contactViewMode = 'group'; renderContactTab(records, gradingRecords, settings || st); };
             $('contactLeaveBtn').onclick = () => openTodayLeaveModal();

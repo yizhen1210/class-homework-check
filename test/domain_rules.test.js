@@ -34,7 +34,9 @@ import {
     computeMakeupAndLeaveStats,
     formatMakeupAndLeaveReport,
     resolveStatsSubjectName,
-    collectUnifiedAssignmentEntries
+    collectUnifiedAssignmentEntries,
+    computeArchivedContactMissingSummary,
+    formatArchivedContactMissingReport
 } from '../src/domain/rules.js';
 
 export function runAllDomainTests(assert) {
@@ -530,6 +532,100 @@ export function runAllDomainTests(assert) {
         const cEntry = entries.find(e => e.assignmentId === 'asg_c901');
         assert.strictEqual(mEntry.subjectName, '數學', '9/2 數習應自動歸類為數學而非未分類');
         assert.strictEqual(cEntry.subjectName, '國語', '9/1 國甲應自動歸類為國語而非未分類');
+    }
+
+    // 13. 已封存聯絡簿缺漏清單統計與篩選報表測試（未繳、未簽、沒寫任務、未訂正）
+    {
+        const contactStudents = [
+            { id: 'cs1', name: '王小明', seat: '1' },
+            { id: 'cs2', name: '李小華', seat: '2' },
+            { id: 'cs3', name: '張抽離', seat: '3', pullout: { chinese: true } },
+            { id: 'cs4', name: '陳全交', seat: '4' }
+        ];
+        const activeContactId = 'daily-聯絡簿每日任務-2026-11-27-act';
+        const archContact1Id = 'daily-聯絡簿每日任務-2026-11-26-a1';
+        const archContact2Id = 'daily-聯絡簿每日任務-2026-11-25-a2';
+        const contactSettings = {
+            className: '608',
+            students: contactStudents,
+            subjects: [{ id: 'sub_ch', name: '國語' }, { id: 'sub_cb', name: '聯絡簿', isSystem: true }],
+            assignments: [{ id: activeContactId, name: '聯絡簿每日任務', subjectId: 'sub_cb', needsSign: true }]
+        };
+        const contactArchives = [
+            {
+                id: 'doc_cb_1126',
+                timestamp: new Date('2026-11-26T16:00:00').getTime(),
+                dateLabel: '2026/11/26',
+                assignments: [{ id: archContact1Id, name: '聯絡簿每日任務', subjectName: '聯絡簿', needsSign: true }],
+                records: [
+                    { studentId: 'cs1', studentName: '王小明', assignmentId: archContact1Id, status: '未繳', signStatus: '未簽名', correctness: '' },
+                    { studentId: 'cs2', studentName: '李小華', assignmentId: archContact1Id, status: '已繳', signStatus: '未簽名', correctness: '沒寫任務' },
+                    { studentId: 'cs3', studentName: '張抽離', assignmentId: archContact1Id, status: '未繳', signStatus: '未簽名', correctness: '沒寫任務', pulledOut: true },
+                    { studentId: 'cs4', studentName: '陳全交', assignmentId: archContact1Id, status: '已繳', signStatus: '已簽名', correctness: '全對' }
+                ]
+            },
+            {
+                id: 'doc_cb_1125',
+                timestamp: new Date('2026-11-25T16:00:00').getTime(),
+                dateLabel: '2026/11/25',
+                assignments: [{ id: archContact2Id, name: '聯絡簿每日任務', subjectName: '聯絡簿', needsSign: true }],
+                records: [
+                    { studentId: 'cs1', studentName: '王小明', assignmentId: archContact2Id, status: '已繳', signStatus: '已簽名', correctness: '有錯', corrected: false },
+                    { studentId: 'cs2', studentName: '李小華', assignmentId: archContact2Id, status: '未繳', signStatus: '未簽名', correctness: '' },
+                    { studentId: 'cs4', studentName: '陳全交', assignmentId: archContact2Id, status: '已繳', signStatus: '已簽名', correctness: '全對' }
+                ]
+            }
+        ];
+        // 今日未封存聯絡簿不應混入「已封存聯絡簿缺漏清單」
+        const liveRecs = [
+            { studentId: 'cs4', assignmentId: activeContactId, status: '未繳', signStatus: '未簽名' }
+        ];
+        const summary = computeArchivedContactMissingSummary({
+            settings: contactSettings,
+            records: liveRecs,
+            gradingRecords: [],
+            archiveDocsList: contactArchives
+        });
+
+        assert.strictEqual(summary.archiveCount, 2, '應統計 2 筆已封存聯絡簿');
+        assert.strictEqual(summary.totals.studentCount, 2, '僅王小明與李小華尚有缺漏，抽離與全交學生不列入');
+        assert.strictEqual(summary.totals.missing, 2, '應統計 2 筆未繳');
+        assert.strictEqual(summary.totals.unsigned, 3, '應統計 3 筆未簽');
+        assert.strictEqual(summary.totals.notWritten, 1, '應統計 1 筆沒寫任務');
+        assert.strictEqual(summary.totals.uncorrected, 1, '應統計 1 筆未訂正');
+
+        const s1Sum = summary.students.find(x => x.studentId === 'cs1');
+        assert.strictEqual(s1Sum.dateItems.length, 2, '王小明應涵蓋 11/26 與 11/25 兩日缺漏');
+        assert.deepStrictEqual(s1Sum.dateItems[0].tags, ['未繳', '未簽'], '11/26 王小明應標記未繳、未簽');
+        assert.deepStrictEqual(s1Sum.dateItems[1].tags, ['未訂正'], '11/25 王小明應標記未訂正');
+
+        // 活紀錄補交與補簽後應自動消除
+        const liveUpdatedRecs = [
+            ...liveRecs,
+            { studentId: 'cs1', assignmentId: archContact1Id, status: '已繳', signStatus: '已簽名', remark: '已補繳 / 已補簽' }
+        ];
+        const liveUpdatedGrading = [
+            { studentId: 'cs1', assignmentId: archContact2Id, correctness: '有錯', corrected: true }
+        ];
+        const summaryAfterMakeup = computeArchivedContactMissingSummary({
+            settings: contactSettings,
+            records: liveUpdatedRecs,
+            gradingRecords: liveUpdatedGrading,
+            archiveDocsList: contactArchives
+        });
+        assert.strictEqual(summaryAfterMakeup.students.some(x => x.studentId === 'cs1'), false, '王小明補繳、補簽並訂正完成後應從缺漏清單移除');
+
+        // 期中結算基準日過濾
+        const summaryCutoff = computeArchivedContactMissingSummary({
+            settings: { ...contactSettings, midtermCutoffDate: '2026-11-25' },
+            records: liveRecs,
+            gradingRecords: [],
+            archiveDocsList: contactArchives
+        });
+        assert.strictEqual(summaryCutoff.archiveCount, 1, '設定期中結算基準日後應僅保留基準日之後的封存聯絡簿');
+
+        const report = formatArchivedContactMissingReport(summary, { className: '608', filter: 'notWritten' });
+        assert.strictEqual(report.includes('2號 李小華：11/26（沒寫任務）'), true, '報表應可依沒寫任務篩選輸出');
     }
 }
 

@@ -1559,6 +1559,9 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
 
                 renderStatsContent();
                 renderGradingTab(gradingRecs, recs, st, state);
+                if (typeof state.renderContactTab === 'function') {
+                    state.renderContactTab();
+                }
 
                 if (!collidesWithActiveContact) {
                     await adminSetStatus(payload);

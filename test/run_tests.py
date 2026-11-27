@@ -907,6 +907,67 @@ def run_tests():
     t.assert_equal('margin-bottom: 4px;' in styles_text, True, "靜態邊距微調為 4px，維持原本四個按鈕與下方框 26px 總間距不變")
     t.assert_equal('padding: max(20px, calc(env(safe-area-inset-top, 0px) + 14px)) 0 22px;' in index_text, True, "index.html 導覽列按鈕下方留白應增高至 22px")
 
+    # 驗證已封存聯絡簿缺漏清單功能（未繳、未簽、沒寫任務、未訂正）
+    for sym in ('computeArchivedContactMissingSummary', 'formatArchivedContactMissingReport'):
+        t.assert_equal(sym in rules_text and sym in index_text, True, f"rules.js 與 index.html 皆應包含 {sym}")
+    for dom_id in ('archivedContactMissingCard', 'archivedContactMissingList', 'archivedContactMissingFilters', 'toggleArchivedContactMissingBtn', 'copyArchivedContactMissingBtn', 'acmViewStudentBtn', 'acmViewDateBtn'):
+        t.assert_equal(dom_id in app_text and dom_id in index_text, True, f"聯絡簿分頁應包含元件 #{dom_id}")
+    t.assert_equal('renderArchivedContactMissingSection' in contact_text and 'renderArchivedContactMissingSection' in index_text, True, "contactTab 與 index.html 應實作已封存聯絡簿缺漏清單渲染邏輯")
+    t.assert_equal('renderContactTab(records, gradingRecords, settings, isAdmin, appState)' in app_text, True, "src/app.js 載入或更新封存後應同步刷新聯絡簿缺漏清單")
+    t.assert_equal('renderContactTab(records, gradingRecords, settings);' in index_text, True, "index.html 載入或更新封存後應同步刷新聯絡簿缺漏清單")
+
+    # Python 模擬驗證已封存聯絡簿缺漏清單規則（涵蓋未繳、未簽、沒寫任務、未訂正與補交消除）
+    def sim_archived_contact_missing(arch_docs, live_recs, live_grading, students_list, cutoff=''):
+        out_students = []
+        for s in students_list:
+            items = []
+            for d in arch_docs:
+                if cutoff and d['isoDate'] <= cutoff:
+                    continue
+                rec = next((r for r in d['records'] if r['studentId'] == s['id']), {})
+                if rec.get('pulledOut'):
+                    continue
+                l_rec = next((r for r in live_recs if r['studentId'] == s['id'] and r['assignmentId'] == d['aid']), None)
+                l_g = next((g for g in live_grading if g['studentId'] == s['id'] and g['assignmentId'] == d['aid']), None)
+                stt = '已繳' if ((l_rec and l_rec.get('status') == '已繳') or rec.get('status') == '已繳') else (l_rec.get('status') if l_rec and l_rec.get('status') else rec.get('status', '未繳'))
+                sgn = '已簽名' if ((l_rec and l_rec.get('signStatus') in ('已簽名', '已簽')) or rec.get('signStatus') in ('已簽名', '已簽')) else '未簽名'
+                corr = l_g['correctness'] if (l_g and 'correctness' in l_g) else rec.get('correctness', '')
+                is_corrected = l_g['corrected'] if (l_g and 'corrected' in l_g) else bool(rec.get('corrected', False))
+                tags = []
+                if stt != '已繳' and corr != '遺失':
+                    tags.append('未繳')
+                if sgn != '已簽名':
+                    tags.append('未簽')
+                if corr == '沒寫任務':
+                    tags.append('沒寫任務')
+                if corr == '有錯' and not is_corrected:
+                    tags.append('未訂正')
+                if tags:
+                    items.append({'date': d['shortDate'], 'tags': tags})
+            if items:
+                out_students.append({'id': s['id'], 'items': items})
+        return out_students
+
+    sim_docs = [
+        {
+            'isoDate': '2026-11-26',
+            'shortDate': '11/26',
+            'aid': 'cb-1126',
+            'records': [
+                {'studentId': 's1', 'status': '未繳', 'signStatus': '未簽名', 'correctness': ''},
+                {'studentId': 's2', 'status': '已繳', 'signStatus': '未簽名', 'correctness': '沒寫任務'},
+                {'studentId': 's3', 'status': '已繳', 'signStatus': '已簽名', 'correctness': '有錯', 'corrected': False},
+                {'studentId': 's4', 'status': '已繳', 'signStatus': '已簽名', 'correctness': '全對'}
+            ]
+        }
+    ]
+    sim_res = sim_archived_contact_missing(sim_docs, [], [], [{'id': 's1'}, {'id': 's2'}, {'id': 's3'}, {'id': 's4'}])
+    t.assert_equal([x['id'] for x in sim_res], ['s1', 's2', 's3'], "封存聯絡簿缺漏清單應包含未繳(s1)、未簽+沒寫任務(s2)、未訂正(s3)")
+    t.assert_equal(sim_res[0]['items'][0]['tags'], ['未繳', '未簽'], "未繳且未簽聯絡簿應同時標記未繳與未簽")
+    t.assert_equal(sim_res[1]['items'][0]['tags'], ['未簽', '沒寫任務'], "已繳但未簽且沒寫任務應標記未簽與沒寫任務")
+    sim_after = sim_archived_contact_missing(sim_docs, [{'studentId': 's2', 'assignmentId': 'cb-1126', 'status': '已繳', 'signStatus': '已簽名'}], [{'studentId': 's3', 'assignmentId': 'cb-1126', 'correctness': '有錯', 'corrected': True}], [{'id': 's1'}, {'id': 's2'}, {'id': 's3'}, {'id': 's4'}])
+    t.assert_equal([x['id'] for x in sim_after], ['s1', 's2'], "s3 訂正完成後應移除；s2 補簽但沒寫任務仍保留提示")
+
     print(f"✓ 恭喜！全數 {t.passes} 項領域業務與結構測試斷言通過！")
 
 if __name__ == '__main__':

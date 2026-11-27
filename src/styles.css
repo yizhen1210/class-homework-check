@@ -198,6 +198,23 @@ input[type="date"].txt-input { box-sizing: border-box; -webkit-appearance: none;
 .stats-pill.missing { background: rgba(196,103,79,0.14); color: var(--danger); border: 1px solid var(--danger); }
 .stats-pill.clean { background: var(--bg); color: var(--muted); border: 1px solid var(--line); }
 .stats-pill.leave { background: rgba(123,94,167,0.15); color: #7b5ea7; border: 1px solid #7b5ea7; font-weight: bold; }
+.stats-pill.unsigned { background: rgba(213,133,18,0.15); color: #b86b00; border: 1px solid #d58512; }
+.stats-pill.not-written { background: rgba(213,195,141,0.28); color: #5e4a1a; border: 1px solid #bfa96d; }
+
+.contact-missing-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.contact-missing-filters { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.contact-filter-btn { padding: 4px 12px; border-radius: 50px; border: 1.5px solid var(--line); background: var(--surface); color: var(--text); font-family: inherit; font-size: 0.85em; cursor: pointer; transition: background .15s, color .15s, border-color .15s; }
+.contact-filter-btn:hover { border-color: var(--accent); }
+.contact-filter-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.contact-missing-item { background: #fafaf7; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; }
+.contact-missing-item:last-child { margin-bottom: 0; }
+.contact-missing-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.contact-missing-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+.contact-date-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 9px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); font-size: 0.84em; line-height: 1.4; }
+.contact-tag-missing { color: var(--danger); font-weight: 500; }
+.contact-tag-unsigned { color: #b86b00; font-weight: 500; }
+.contact-tag-not-written { color: #5e4a1a; font-weight: 500; }
+.contact-tag-uncorrected { color: #7b5ea7; font-weight: 500; }
 
 .pulled-out-pill { display: inline-block; padding: 6px 16px; font-size: 0.9em; color: var(--muted); }
 .cell-pulled-out { display: inline-block; padding: 6px 14px; font-size: 0.85em; color: var(--muted); }
