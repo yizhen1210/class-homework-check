@@ -925,7 +925,8 @@ def run_tests():
     t.assert_equal('全部 (' not in grading_text and '全部 (' not in index_text, True, "聯絡簿缺漏清單應已移除「全部 (N人)」篩選按鈕")
     t.assert_equal('archivedContactFilter === clickedKey' in grading_text and 'archivedContactFilter === clickedKey' in index_text, True, "四顆分類篩選鈕應支援再次點擊取消篩選")
     t.assert_equal('extractDateFromText' in rules_text and 'extractDateFromText' in index_text, True, "resolveAssignmentISODate 應優先解析 dateLabel 短日期以免被 id 舊日期覆蓋")
-    t.assert_equal('entryKey: `rec_${aid}`' in rules_text and 'entryKey: `rec_${aid}`' in index_text, True, "collectUnifiedAssignmentEntries 應補齊僅存在 records 的歷史聯絡簿紀錄")
+    t.assert_equal('entryKey: `rec_${aid}`' not in rules_text and 'entryKey: `rec_${aid}`' not in index_text, True, "collectUnifiedAssignmentEntries 不應將未封存孤立 records 還原成歷史聯絡簿項目")
+    t.assert_equal('if (!e.archiveDoc) return false;' in rules_text and 'if (!e.archiveDoc) return false;' in index_text, True, "computeArchivedContactMissingSummary 應要求非今日聯絡簿必須具備實際封存文件")
     t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
     t.assert_equal('hasAnySubmittedForAid' not in rules_text and 'hasAnySubmittedForAid' not in index_text, True, "computeArchivedContactMissingSummary 不應出現未定義變數 hasAnySubmittedForAid")
 
@@ -943,10 +944,12 @@ const _cmSettings = {
   assignments: [{ id: 'daily-2026-11-30', subjectId: 'subj_c', name: '聯絡簿每日任務', needsSign: true }]
 };
 const _cmRecords = [
-  { studentId: 's1', assignmentId: 'daily-2026-11-30', status: '已繳', signStatus: '已簽名' }
+  { studentId: 's1', assignmentId: 'daily-2026-11-30', status: '已繳', signStatus: '已簽名' },
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', status: '未繳', signStatus: '未簽名' }
 ];
 const _cmGrading = [
-  { studentId: 's2', assignmentId: 'daily-2026-11-30', correctness: '沒寫任務' }
+  { studentId: 's2', assignmentId: 'daily-2026-11-30', correctness: '沒寫任務' },
+  { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
 ];
 const _cmArchives = [
   {
@@ -957,6 +960,15 @@ const _cmArchives = [
       { studentId: 's1', assignmentId: 'daily-2026-11-28', status: '已繳', signStatus: '未簽名', correctness: '有錯', corrected: false },
       { studentId: 's2', assignmentId: 'daily-2026-11-28', status: '未繳', signStatus: '未簽名', correctness: '' }
     ]
+  },
+  {
+    _id: '2026-11-07-blank',
+    dateLabel: '2026/11/07',
+    assignments: [{ id: 'daily-聯絡簿每日任務-2026-11-07-blank', subjectName: '聯絡簿', name: '聯絡簿每日任務', needsSign: true }],
+    records: [
+      { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-07-blank', status: '未繳', signStatus: '未簽名', correctness: '' },
+      { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-07-blank', status: '未繳', signStatus: '未簽名', correctness: '' }
+    ]
   }
 ];
 const _cmSummary = computeArchivedContactMissingSummary({
@@ -966,7 +978,9 @@ const _cmSummary = computeArchivedContactMissingSummary({
   archiveDocsList: _cmArchives
 });
 const _cmReport = formatArchivedContactMissingReport(_cmSummary, { className: '608', filter: 'all' });
-print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary.totals, header: _cmReport.split('\\n')[0] }));
+const _hasNov7 = (_cmSummary.dateGroups || []).some(d => (d.shortDate || '').includes('11/7') || (d.dateLabel || '').includes('11/07'));
+const _uuidIso = resolveAssignmentISODate({ dateLabel: '', name: '聯絡簿每日任務' }, 'abc11-7def-4123-89ab-cdef01234567');
+print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary.totals, header: _cmReport.split('\\n')[0], hasNov7: _hasNov7, uuidIso: _uuidIso }));
 """
         rules_script = re.sub(r'^export\s+(?=(?:function|const|let|var|class)\s)', '', rules_text, flags=re.M) + js_payload
         with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
@@ -983,9 +997,11 @@ print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary
             {
                 'archiveCount': 2,
                 'totals': {'studentCount': 2, 'missing': 2, 'unsigned': 3, 'notWritten': 1, 'uncorrected': 1},
-                'header': '【608 聯絡簿缺漏清單】'
+                'header': '【608 聯絡簿缺漏清單】',
+                'hasNov7': False,
+                'uuidIso': ''
             },
-            "rules.js computeArchivedContactMissingSummary 應正確統計今日與封存聯絡簿缺漏"
+            "rules.js computeArchivedContactMissingSummary 應過濾 11/7 孤立與空白封存檔並正確統計今日與封存聯絡簿缺漏"
         )
 
         m_script = re.search(r'<script type="module">(.*?)</script>', index_text, re.S)

@@ -621,7 +621,7 @@ export function sanitizeArchiveRecords(records) {
     });
 }
 
-function extractDateFromText(text, refYear) {
+function extractDateFromText(text, refYear, allowShort = true) {
     const str = String(text || '').trim();
     if (!str) return '';
     const m4 = str.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
@@ -631,6 +631,7 @@ function extractDateFromText(text, refYear) {
             return `${m4[1]}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
         }
     }
+    if (!allowShort) return '';
     const m2 = str.match(/(?:^|[\s/（(\[【]|[^\dPp頁.])(\d{1,2})[/.-](\d{1,2})(?:$|[\s)）\]】]|[^\d])/);
     if (m2) {
         const mo = Number(m2[1]), da = Number(m2[2]);
@@ -658,7 +659,7 @@ export function resolveAssignmentISODate(info = {}, id = '', fallbackYear = new 
     if (fromLabel) return fromLabel;
     const fromName = extractDateFromText(info.name, refYear);
     if (fromName) return fromName;
-    const fromId = extractDateFromText(id, refYear);
+    const fromId = extractDateFromText(id, refYear, false);
     if (fromId) return fromId;
     if (info.timestamp) {
         const d = new Date(info.timestamp);
@@ -799,11 +800,12 @@ export function collectUnifiedAssignmentEntries({
         });
     });
 
-    // 3. 補齊僅存在於 extraPastAssignments、gradingRecords 或 records 的歷史作業（向下相容舊資料與自動換日）
+    // 3. 補齊僅存在於 extraPastAssignments 或 gradingRecords 的歷史作業（向下相容舊資料）
     if (extraPastAssignments && typeof extraPastAssignments === 'object') {
         Object.entries(extraPastAssignments).forEach(([aid, info]) => {
-            if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
-            const isContact = info.name === '聯絡簿每日任務' || (info.name && info.name.includes('聯絡簿')) || info.subjectName === '聯絡簿' || String(aid).startsWith('daily-');
+            const actualId = (info && info.id) || (aid.includes('::') ? aid.split('::')[1] : aid);
+            if (coveredArchiveAids.has(actualId) || coveredArchiveAids.has(aid) || activeNonContactIds.has(actualId) || activeContactIds.has(actualId)) return;
+            const isContact = info.name === '聯絡簿每日任務' || (info.name && info.name.includes('聯絡簿')) || info.subjectName === '聯絡簿' || String(actualId).startsWith('daily-');
             coveredArchiveAids.add(aid);
             const archDoc = archiveDocsMap ? archiveDocsMap[aid] : null;
             archivedEntries.push({
@@ -848,40 +850,6 @@ export function collectUnifiedAssignmentEntries({
             dateLabel,
             isoDate: resolveAssignmentISODate(infoObj, aid),
             timestamp: g.updatedAt || 0,
-            isActive: false,
-            isActiveContact: false,
-            archiveDoc: null,
-            useLive: true
-        });
-    });
-
-    (records || []).forEach(r => {
-        if (!r || !r.assignmentId) return;
-        const aid = r.assignmentId;
-        if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
-        const rName = r.assignmentName || '';
-        const isContact = rName === '聯絡簿每日任務' || (rName && rName.includes('聯絡簿')) || r.subjectName === '聯絡簿' || String(aid).startsWith('daily-');
-        if (!isContact) return;
-
-        coveredArchiveAids.add(aid);
-        const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
-        const tsDate = r.updatedAt ? new Date(r.updatedAt) : null;
-        const dateLabel = m
-            ? `${m[1]}/${m[2]}/${m[3]}`
-            : (tsDate ? `${tsDate.getFullYear()}/${String(tsDate.getMonth() + 1).padStart(2, '0')}/${String(tsDate.getDate()).padStart(2, '0')}` : '');
-        const resolvedName = rName || '聯絡簿每日任務';
-        const infoObj = { dateLabel, name: resolvedName, timestamp: r.updatedAt };
-        archivedEntries.push({
-            entryKey: `rec_${aid}`,
-            assignmentId: aid,
-            archiveDocId: '',
-            name: resolvedName,
-            subjectName: '聯絡簿',
-            needsSign: true,
-            signOnly: false,
-            dateLabel,
-            isoDate: resolveAssignmentISODate(infoObj, aid),
-            timestamp: r.updatedAt || 0,
             isActive: false,
             isActiveContact: false,
             archiveDoc: null,
@@ -1063,11 +1031,24 @@ export function computeArchivedContactMissingSummary({
         if (cutoff && e.isoDate && e.isoDate <= cutoff) return false;
         if (e.isActiveContact) {
             const aid = e.assignmentId;
-            const hasRecProgress = (records || []).some(r => r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名'));
+            const hasRecProgress = (records || []).some(r => r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽'));
             const hasGradeProgress = (gradingRecords || []).some(g => g && g.assignmentId === aid && !!g.correctness);
             return hasRecProgress || hasGradeProgress;
         }
-        return true;
+        if (!e.archiveDoc) return false;
+        const aid = e.assignmentId;
+        const archDocAsgLen = Array.isArray(e.archiveDoc.assignments) ? e.archiveDoc.assignments.length : 0;
+        const hasArchRecProgress = (e.archiveDoc.records || []).some(r =>
+            r && (r.assignmentId === aid || archDocAsgLen <= 1) &&
+            (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽' || !!r.correctness)
+        );
+        const hasLiveRecProgress = e.useLive && (records || []).some(r =>
+            r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽')
+        );
+        const hasLiveGradeProgress = e.useLive && (gradingRecords || []).some(g =>
+            g && g.assignmentId === aid && !!g.correctness
+        );
+        return hasArchRecProgress || hasLiveRecProgress || hasLiveGradeProgress;
     });
 
     const studentMap = new Map();
@@ -1111,14 +1092,21 @@ export function computeArchivedContactMissingSummary({
             uncorrectedNames: []
         };
 
-        const hasAnyLiveSubmittedForAid = (records || []).some(r => r && r.assignmentId === id && r.status === '已繳');
-        const hasAnyRecForAid = (records || []).some(r => r && r.assignmentId === id);
+        const archDocAsgLen = archDoc && Array.isArray(archDoc.assignments) ? archDoc.assignments.length : 0;
+        const hasArchSubmittedOrSigned = !!(archDoc && (archDoc.records || []).some(r =>
+            r && (r.assignmentId === id || archDocAsgLen <= 1) &&
+            (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽')
+        ));
+        const hasLiveSubmittedOrSigned = !!(entry.useLive && (records || []).some(r =>
+            r && r.assignmentId === id &&
+            (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽')
+        ));
+        const hasAnySubmittedOrSigned = hasArchSubmittedOrSigned || hasLiveSubmittedOrSigned;
 
         students.forEach(s => {
             if (isPulledOut(s, entry.subjectName, entry.name)) return;
             const sNameTrim = String(s.name || '').trim();
             const matchStu = r => r && (r.studentId === s.id || (r.studentName && String(r.studentName).trim() === sNameTrim));
-            const archDocAsgLen = archDoc && Array.isArray(archDoc.assignments) ? archDoc.assignments.length : 0;
             const archRec = archDoc && (archDoc.records || []).find(r => matchStu(r) && (r.assignmentId === id || archDocAsgLen <= 1));
             if (archRec && archRec.pulledOut) return;
 
@@ -1131,10 +1119,8 @@ export function computeArchivedContactMissingSummary({
             const isCorrected = (liveG && liveG.corrected !== undefined) ? !!liveG.corrected : (archRec ? !!archRec.corrected : false);
             const isLeave = isRecordLeave(liveRec, archRec);
 
-            // 若僅存在 gradingRecords（無封存也無任何繳交紀錄）或今日尚未開始收集已繳，不將全班誤判為未繳／未簽
-            const checkSubmitAndSign = entry.isActiveContact
-                ? hasAnyLiveSubmittedForAid
-                : (!!archDoc || hasAnyRecForAid);
+            // 若無任何繳交／簽名登記，不將全班誤判為未繳／未簽
+            const checkSubmitAndSign = hasAnySubmittedOrSigned;
 
             const isMissing = checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失';
             const isUnsigned = checkSubmitAndSign && signStatus !== '已簽名';

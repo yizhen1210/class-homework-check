@@ -640,21 +640,41 @@ export function runAllDomainTests(assert) {
             '應支援中文月日 11月26日 解析'
         );
 
-        // 自動換日無封存檔時，records 與今日已開始批改的聯絡簿亦應納入統計
-        const rolloverAid = 'daily-聯絡簿每日任務-2026-11-24';
-        const summaryWithRolloverAndToday = computeArchivedContactMissingSummary({
+        // resolveAssignmentISODate 不應將隨機 UUID 中的數字誤判為 MM/DD 日期
+        assert.strictEqual(
+            resolveAssignmentISODate({ dateLabel: '', name: '聯絡簿每日任務' }, 'abc11-7def-4123-89ab-cdef01234567'),
+            '',
+            'UUID 字串內的 11-7 不應被誤判為 11/7 日期'
+        );
+
+        // 未封存孤立紀錄與空白封存檔（如假日 11/7）不應納入聯絡簿缺漏清單；僅保留有效封存與今日已有進度的聯絡簿
+        const ghostOrphanAid = 'daily-聯絡簿每日任務-2026-11-07';
+        const blankArchiveAid = 'daily-聯絡簿每日任務-2026-11-07-blank';
+        const summaryWithGhostAndToday = computeArchivedContactMissingSummary({
             settings: contactSettings,
             records: [
-                { studentId: 'cs1', studentName: '王小明', assignmentId: rolloverAid, assignmentName: '聯絡簿每日任務', status: '未繳', signStatus: '未簽名' },
+                { studentId: 'cs1', studentName: '王小明', assignmentId: ghostOrphanAid, assignmentName: '聯絡簿每日任務', status: '未繳', signStatus: '未簽名' },
                 { studentId: 'cs4', studentName: '陳全交', assignmentId: activeContactId, assignmentName: '聯絡簿每日任務', status: '已繳', signStatus: '已簽名' }
             ],
             gradingRecords: [
-                { studentId: 'cs2', assignmentId: rolloverAid, assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
+                { studentId: 'cs2', assignmentId: ghostOrphanAid, assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
             ],
-            archiveDocsList: []
+            archiveDocsList: [
+                {
+                    id: 'doc_cb_1107_blank',
+                    timestamp: new Date('2026-11-07T16:00:00').getTime(),
+                    dateLabel: '2026/11/07',
+                    assignments: [{ id: blankArchiveAid, name: '聯絡簿每日任務', subjectName: '聯絡簿', needsSign: true }],
+                    records: [
+                        { studentId: 'cs1', studentName: '王小明', assignmentId: blankArchiveAid, status: '未繳', signStatus: '未簽名', correctness: '' },
+                        { studentId: 'cs2', studentName: '李小華', assignmentId: blankArchiveAid, status: '未繳', signStatus: '未簽名', correctness: '' }
+                    ]
+                }
+            ]
         });
-        assert.strictEqual(summaryWithRolloverAndToday.archiveCount, 2, '應同時抓取自動換日遺留聯絡簿與今日已開始登記的聯絡簿');
-        assert.strictEqual(summaryWithRolloverAndToday.totals.studentCount, 3, '今日未繳的 cs1/cs2/cs3 與換日遺留缺漏應正確列入');
+        assert.strictEqual(summaryWithGhostAndToday.archiveCount, 1, '應忽略未封存的 11/7 孤立紀錄與空白封存檔，僅保留今日已有登記進度的聯絡簿');
+        assert.strictEqual(summaryWithGhostAndToday.dateGroups[0].shortDate, '今日', '唯一納入的應為今日進行中聯絡簿');
+        assert.strictEqual(summaryWithGhostAndToday.totals.studentCount, 3, '今日未繳且未簽的 cs1/cs2/cs3 應正確計入（cs4 已繳且已簽）');
     }
 }
 
