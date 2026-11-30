@@ -1337,15 +1337,41 @@
             });
         }
 
-        function resolveAssignmentISODate(info = {}, id = '', fallbackYear = new Date().getFullYear()) {
-            const str = `${info.dateLabel || ''} ${info.name || ''} ${id || ''}`;
+        function extractDateFromText(text, refYear) {
+            const str = String(text || '').trim();
+            if (!str) return '';
             const m4 = str.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
-            if (m4) return `${m4[1]}-${m4[2].padStart(2, '0')}-${m4[3].padStart(2, '0')}`;
-            const m2 = str.match(/(?:^|\s|[^\d])(\d{1,2})[/-](\d{1,2})(?:$|\s|[^\d])/);
-            if (m2) {
-                const y = info.timestamp ? new Date(info.timestamp).getFullYear() : fallbackYear;
-                return `${y}-${m2[1].padStart(2, '0')}-${m2[2].padStart(2, '0')}`;
+            if (m4) {
+                const mo = Number(m4[2]), da = Number(m4[3]);
+                if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+                    return `${m4[1]}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+                }
             }
+            const m2 = str.match(/(?:^|[\s/（(\[【]|[^\dPp頁.])(\d{1,2})[/.-](\d{1,2})(?:$|[\s)）\]】]|[^\d])/);
+            if (m2) {
+                const mo = Number(m2[1]), da = Number(m2[2]);
+                if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+                    return `${refYear}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+                }
+            }
+            const mZh = str.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日?/);
+            if (mZh) {
+                const mo = Number(mZh[1]), da = Number(mZh[2]);
+                if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+                    return `${refYear}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
+                }
+            }
+            return '';
+        }
+
+        function resolveAssignmentISODate(info = {}, id = '', fallbackYear = new Date().getFullYear()) {
+            const refYear = info.timestamp ? new Date(info.timestamp).getFullYear() : fallbackYear;
+            const fromLabel = extractDateFromText(info.dateLabel, refYear);
+            if (fromLabel) return fromLabel;
+            const fromName = extractDateFromText(info.name, refYear);
+            if (fromName) return fromName;
+            const fromId = extractDateFromText(id, refYear);
+            if (fromId) return fromId;
             if (info.timestamp) {
                 const d = new Date(info.timestamp);
                 return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -1427,23 +1453,25 @@
             docs.forEach((docItem, docIdx) => {
                 const docId = docItem._id || docItem.id || `doc_${docIdx}`;
                 const dateLabel = docItem.dateLabel || (docItem.timestamp ? new Date(docItem.timestamp).toLocaleDateString('zh-TW') : '');
-                const docAsgs = (docItem.assignments && docItem.assignments.length)
-                    ? docItem.assignments
-                    : Array.from(new Set((docItem.records || []).map(r => r.assignmentId).filter(Boolean))).map(aid => {
-                        const r0 = (docItem.records || []).find(r => r.assignmentId === aid) || {};
-                        const aName = r0.assignmentName || '未命名作業';
-                        return {
-                            id: aid,
-                            name: aName,
-                            subjectName: aName === '聯絡簿每日任務' ? '聯絡簿' : '未分類',
-                            needsSign: aName === '聯絡簿每日任務',
-                            signOnly: false
-                        };
+                const docAsgs = Array.isArray(docItem.assignments) ? [...docItem.assignments] : [];
+                const seenDocAids = new Set(docAsgs.map(a => a && a.id).filter(Boolean));
+                (docItem.records || []).forEach(r => {
+                    if (!r || !r.assignmentId || seenDocAids.has(r.assignmentId)) return;
+                    seenDocAids.add(r.assignmentId);
+                    const aName = r.assignmentName || '未命名作業';
+                    const isRecContact = aName === '聯絡簿每日任務' || aName.includes('聯絡簿') || r.subjectName === '聯絡簿' || String(r.assignmentId).startsWith('daily-');
+                    docAsgs.push({
+                        id: r.assignmentId,
+                        name: aName,
+                        subjectName: isRecContact ? '聯絡簿' : (r.subjectName || '未分類'),
+                        needsSign: !!(r.signStatus || isRecContact),
+                        signOnly: false
                     });
+                });
 
                 docAsgs.forEach(a => {
                     if (!a || !a.id) return;
-                    const isContact = a.name === '聯絡簿每日任務';
+                    const isContact = a.name === '聯絡簿每日任務' || (a.name && a.name.includes('聯絡簿')) || a.subjectName === '聯絡簿' || String(a.id).startsWith('daily-');
                     if (!isContact && activeNonContactIds.has(a.id)) return;
                     coveredArchiveAids.add(a.id);
                     const collidesWithActiveContact = isContact && activeContactIds.has(a.id);
@@ -1475,7 +1503,7 @@
                 Object.entries(extraPastAssignments).forEach(([aid, info]) => {
                     const actualId = (info && info.id) || (aid.includes('::') ? aid.split('::')[1] : aid);
                     if (coveredArchiveAids.has(actualId) || coveredArchiveAids.has(aid) || activeNonContactIds.has(actualId) || activeContactIds.has(actualId)) return;
-                    const isContact = info.name === '聯絡簿每日任務';
+                    const isContact = info.name === '聯絡簿每日任務' || (info.name && info.name.includes('聯絡簿')) || info.subjectName === '聯絡簿' || String(actualId).startsWith('daily-');
                     coveredArchiveAids.add(aid);
                     const archDoc = archiveDocsMap ? archiveDocsMap[aid] : null;
                     archivedEntries.push({
@@ -1502,11 +1530,11 @@
                 const aid = g.assignmentId;
                 if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
                 // 只有歷史聯絡簿每日任務才允許在無封存文件時向下相容；一般科目作業若已被教師刪除，絕不可作為歷史作業復活
-                const isContact = g.assignmentName === '聯絡簿每日任務' || aid.startsWith('daily-');
+                const isContact = g.assignmentName === '聯絡簿每日任務' || g.assignmentName.includes('聯絡簿') || String(aid).startsWith('daily-');
                 if (!isContact) return;
 
                 coveredArchiveAids.add(aid);
-                const m = aid.match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
+                const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
                 const dateLabel = m ? `${m[1]}/${m[2]}/${m[3]}` : '';
                 const infoObj = { dateLabel, name: g.assignmentName, timestamp: g.updatedAt };
                 archivedEntries.push({
@@ -1520,6 +1548,40 @@
                     dateLabel,
                     isoDate: resolveAssignmentISODate(infoObj, aid),
                     timestamp: g.updatedAt || 0,
+                    isActive: false,
+                    isActiveContact: false,
+                    archiveDoc: null,
+                    useLive: true
+                });
+            });
+
+            (records || []).forEach(r => {
+                if (!r || !r.assignmentId) return;
+                const aid = r.assignmentId;
+                if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
+                const rName = r.assignmentName || '';
+                const isContact = rName === '聯絡簿每日任務' || (rName && rName.includes('聯絡簿')) || r.subjectName === '聯絡簿' || String(aid).startsWith('daily-');
+                if (!isContact) return;
+
+                coveredArchiveAids.add(aid);
+                const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
+                const tsDate = r.updatedAt ? new Date(r.updatedAt) : null;
+                const dateLabel = m
+                    ? `${m[1]}/${m[2]}/${m[3]}`
+                    : (tsDate ? `${tsDate.getFullYear()}/${String(tsDate.getMonth() + 1).padStart(2, '0')}/${String(tsDate.getDate()).padStart(2, '0')}` : '');
+                const resolvedName = rName || '聯絡簿每日任務';
+                const infoObj = { dateLabel, name: resolvedName, timestamp: r.updatedAt };
+                archivedEntries.push({
+                    entryKey: `rec_${aid}`,
+                    assignmentId: aid,
+                    archiveDocId: '',
+                    name: resolvedName,
+                    subjectName: '聯絡簿',
+                    needsSign: true,
+                    signOnly: false,
+                    dateLabel,
+                    isoDate: resolveAssignmentISODate(infoObj, aid),
+                    timestamp: r.updatedAt || 0,
                     isActive: false,
                     isActiveContact: false,
                     archiveDoc: null,
@@ -1669,7 +1731,7 @@
             const students = sortBySeat((settings && settings.students) || []);
             const cutoff = (settings && settings.midtermCutoffDate) ? String(settings.midtermCutoffDate).trim() : '';
 
-            const archivedContactEntries = collectUnifiedAssignmentEntries({
+            const contactEntries = collectUnifiedAssignmentEntries({
                 settings,
                 records,
                 gradingRecords,
@@ -1677,9 +1739,15 @@
                 archiveDocsMap,
                 extraPastAssignments
             }).filter(e => {
-                const isContact = e.name === '聯絡簿每日任務' || (e.name && e.name.includes('聯絡簿')) || e.subjectName === '聯絡簿';
-                if (!isContact || e.isActiveContact || !e.archiveDoc) return false;
+                const isContact = e.name === '聯絡簿每日任務' || (e.name && e.name.includes('聯絡簿')) || e.subjectName === '聯絡簿' || (e.assignmentId && String(e.assignmentId).startsWith('daily-'));
+                if (!isContact) return false;
                 if (cutoff && e.isoDate && e.isoDate <= cutoff) return false;
+                if (e.isActiveContact) {
+                    const aid = e.assignmentId;
+                    const hasRecProgress = (records || []).some(r => r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名'));
+                    const hasGradeProgress = (gradingRecords || []).some(g => g && g.assignmentId === aid && !!g.correctness);
+                    return hasRecProgress || hasGradeProgress;
+                }
                 return true;
             });
 
@@ -1705,15 +1773,17 @@
 
             const dateGroups = [];
 
-            archivedContactEntries.forEach(entry => {
+            contactEntries.forEach(entry => {
                 const id = entry.assignmentId;
                 const archDoc = entry.archiveDoc;
-                const shortDate = formatShortContactDate(entry.isoDate, entry.dateLabel);
+                const baseShortDate = formatShortContactDate(entry.isoDate, entry.dateLabel);
+                const shortDate = entry.isActiveContact ? '今日' : baseShortDate;
+                const dateLabel = entry.isActiveContact ? `今日（${entry.dateLabel || baseShortDate}）` : (entry.dateLabel || baseShortDate || '');
                 const dg = {
                     entryKey: entry.entryKey,
                     assignmentId: id,
                     archiveDocId: entry.archiveDocId || (archDoc ? (archDoc._id || archDoc.id || '') : ''),
-                    dateLabel: entry.dateLabel || '',
+                    dateLabel,
                     shortDate,
                     isoDate: entry.isoDate || '',
                     missingNames: [],
@@ -1722,13 +1792,19 @@
                     uncorrectedNames: []
                 };
 
+                const hasAnyLiveSubmittedForAid = (records || []).some(r => r && r.assignmentId === id && r.status === '已繳');
+                const hasAnyRecForAid = (records || []).some(r => r && r.assignmentId === id);
+
                 students.forEach(s => {
                     if (isPulledOut(s, entry.subjectName, entry.name)) return;
-                    const archRec = archDoc && (archDoc.records || []).find(r => r.studentId === s.id && r.assignmentId === id);
+                    const sNameTrim = String(s.name || '').trim();
+                    const matchStu = r => r && (r.studentId === s.id || (r.studentName && String(r.studentName).trim() === sNameTrim));
+                    const archDocAsgLen = archDoc && Array.isArray(archDoc.assignments) ? archDoc.assignments.length : 0;
+                    const archRec = archDoc && (archDoc.records || []).find(r => matchStu(r) && (r.assignmentId === id || archDocAsgLen <= 1));
                     if (archRec && archRec.pulledOut) return;
 
-                    const liveRec = entry.useLive ? (records || []).find(r => r.studentId === s.id && r.assignmentId === id) : null;
-                    const liveG = entry.useLive ? (gradingRecords || []).find(x => x.studentId === s.id && x.assignmentId === id) : null;
+                    const liveRec = entry.useLive ? (records || []).find(r => r && r.assignmentId === id && matchStu(r)) : null;
+                    const liveG = entry.useLive ? (gradingRecords || []).find(x => x && x.assignmentId === id && matchStu(x)) : null;
 
                     const status = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
                     const signStatus = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
@@ -1736,8 +1812,12 @@
                     const isCorrected = (liveG && liveG.corrected !== undefined) ? !!liveG.corrected : (archRec ? !!archRec.corrected : false);
                     const isLeave = isRecordLeave(liveRec, archRec);
 
-                    const isMissing = (status !== '已繳') && correctness !== '遺失';
-                    const isUnsigned = signStatus !== '已簽名';
+                    const checkSubmitAndSign = entry.isActiveContact
+                        ? hasAnySubmittedForAid
+                        : (!!archDoc || hasAnyRecForAid);
+
+                    const isMissing = checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失';
+                    const isUnsigned = checkSubmitAndSign && signStatus !== '已簽名';
                     const isNotWritten = correctness === '沒寫任務';
                     const isUncorrected = correctness === '有錯' && !isCorrected;
 
@@ -1804,7 +1884,7 @@
             });
 
             return {
-                archiveCount: archivedContactEntries.length,
+                archiveCount: contactEntries.length,
                 cutoffDate: cutoff,
                 students: filteredStudents,
                 dateGroups,
@@ -1820,8 +1900,8 @@
                 notWritten: '沒寫任務',
                 uncorrected: '未訂正'
             };
-            const filterLabel = filterLabelMap[filter] || '全部缺漏';
-            const title = `【${className ? className + ' ' : ''}已封存聯絡簿缺漏清單（${filterLabel}）】`;
+            const filterSuffix = (filter && filter !== 'all' && filterLabelMap[filter]) ? `（${filterLabelMap[filter]}）` : '';
+            const title = `【${className ? className + ' ' : ''}聯絡簿缺漏清單${filterSuffix}】`;
 
             const students = (summary && summary.students) || [];
             const lines = [];
@@ -1833,7 +1913,7 @@
                     else if (filter === 'notWritten') tags = it.notWritten ? ['沒寫任務'] : [];
                     else if (filter === 'uncorrected') tags = it.uncorrected ? ['未訂正'] : [];
                     if (!tags.length) return null;
-                    const dateText = it.shortDate || it.dateLabel || '已封存';
+                    const dateText = it.shortDate || it.dateLabel || '聯絡簿';
                     const leaveSuffix = it.isLeave ? '・請假' : '';
                     return `${dateText}（${tags.join('、')}${leaveSuffix}）`;
                 }).filter(Boolean);
@@ -1843,7 +1923,7 @@
             });
 
             if (!lines.length) {
-                return `${title}\n目前無已封存聯絡簿缺漏紀錄。`;
+                return `${title}\n目前無聯絡簿缺漏紀錄。`;
             }
             return `${title}\n${lines.join('\n')}`;
         }
@@ -3685,11 +3765,11 @@
             }
             if(globalContactMissingBtn){
                 globalContactMissingBtn.onclick = () => {
-                    openContactMissingModal();
+                    openContactMissingModal(st, recs, gradingRecs);
                     if (!isArchivesReady()) {
                         ensureArchivesReady().then(() => {
                             if ($('contactMissingModal') && $('contactMissingModal').style.display === 'flex') {
-                                openContactMissingModal();
+                                openContactMissingModal(st, recs, gradingRecs);
                             }
                         });
                     }
@@ -3715,7 +3795,7 @@
                 else if(curTitle === '未簽名清單') renderGlobalPopupByType('unsigned');
             }
             if($('contactMissingModal') && $('contactMissingModal').style.display === 'flex'){
-                openContactMissingModal();
+                openContactMissingModal(st, recs, gradingRecs);
             }
 
             const thead = $('gradeThead');
@@ -4407,7 +4487,7 @@
             modal.className = 'modal-overlay';
             modal.innerHTML = `
                 <div class="modal-content" style="width:min(720px, 94vw); max-width:720px; text-align:left; padding:26px 28px;">
-                    <p class="modal-title" style="text-align:center; margin-bottom:14px; white-space:normal;">已封存聯絡簿缺漏清單</p>
+                    <p class="modal-title" style="text-align:center; margin-bottom:14px; white-space:normal;">聯絡簿缺漏清單</p>
                     <div style="background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:12px;">
                         <div class="contact-missing-toolbar" style="margin-bottom:0;">
                             <div class="contact-missing-filters" id="archivedContactMissingFilters"></div>
@@ -4432,11 +4512,11 @@
             return modal;
         }
 
-        function openContactMissingModal() {
+        function openContactMissingModal(overrideSt, overrideRecs, overrideGradingRecs) {
             const modal = ensureContactMissingModalElement();
-            const st = settings || { groups: [], students: [], subjects: [], assignments: [] };
-            const recs = records || [];
-            const gradingRecs = gradingRecords || [];
+            const st = overrideSt || settings || { groups: [], students: [], subjects: [], assignments: [] };
+            const recs = overrideRecs || records || [];
+            const gradingRecs = overrideGradingRecs || gradingRecords || [];
 
             const listEl = document.getElementById('archivedContactMissingList');
             const filtersEl = document.getElementById('archivedContactMissingFilters');
@@ -4455,7 +4535,7 @@
                 if (!archivesLoadedFlag) {
                     if (metaEl) metaEl.textContent = '';
                     if (filtersEl) filtersEl.innerHTML = '';
-                    if (listEl) listEl.innerHTML = '<p class="empty-hint" style="padding:18px 10px;">載入已封存聯絡簿紀錄中…</p>';
+                    if (listEl) listEl.innerHTML = '<p class="empty-hint" style="padding:18px 10px;">載入聯絡簿缺漏紀錄中…</p>';
                     return;
                 }
 
@@ -4470,12 +4550,11 @@
 
                 if (metaEl) {
                     const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
-                    metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆已封存聯絡簿${cutoffHint}`;
+                    metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆聯絡簿紀錄${cutoffHint}`;
                 }
 
                 if (filtersEl) {
                     const filterDefs = [
-                        { key: 'all', label: `全部 (${summary.totals.studentCount}人)` },
                         { key: 'missing', label: `未繳 (${summary.totals.missing})` },
                         { key: 'unsigned', label: `未簽 (${summary.totals.unsigned})` },
                         { key: 'notWritten', label: `沒寫任務 (${summary.totals.notWritten})` },
@@ -4486,7 +4565,8 @@
                     ).join('');
                     filtersEl.querySelectorAll('[data-acm-filter]').forEach(btn => {
                         btn.onclick = () => {
-                            archivedContactFilter = btn.getAttribute('data-acm-filter') || 'all';
+                            const clickedKey = btn.getAttribute('data-acm-filter') || 'all';
+                            archivedContactFilter = (archivedContactFilter === clickedKey) ? 'all' : clickedKey;
                             renderContent();
                         };
                     });
@@ -4514,7 +4594,7 @@
                         });
                         try {
                             await navigator.clipboard.writeText(reportText);
-                            window.showAlert('已複製已封存聯絡簿缺漏清單！');
+                            window.showAlert('已複製聯絡簿缺漏清單！');
                         } catch (e) {
                             window.showAlert(reportText);
                         }
@@ -4522,11 +4602,11 @@
                 }
 
                 const emptyLabelMap = {
-                    all: '目前無已封存聯絡簿缺漏紀錄',
-                    missing: '目前無已封存聯絡簿未繳紀錄',
-                    unsigned: '目前無已封存聯絡簿未簽紀錄',
-                    notWritten: '目前無已封存聯絡簿沒寫任務紀錄',
-                    uncorrected: '目前無已封存聯絡簿未訂正紀錄'
+                    all: '目前無聯絡簿缺漏紀錄',
+                    missing: '目前無聯絡簿未繳紀錄',
+                    unsigned: '目前無聯絡簿未簽紀錄',
+                    notWritten: '目前無聯絡簿沒寫任務紀錄',
+                    uncorrected: '目前無聯絡簿未訂正紀錄'
                 };
 
                 const renderTagSpan = tag => {
@@ -4555,7 +4635,7 @@
                             rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-uncorrected">未訂正</span>：${dg.uncorrectedNames.map(n => escapeHtml(n)).join('、')}</div>`);
                         }
                         if (!rows.length) return '';
-                        const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '已封存聯絡簿');
+                        const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '聯絡簿');
                         return `<div class="contact-missing-item">
                             <div class="contact-missing-head" style="margin-bottom:2px;"><strong>${titleDate}</strong></div>
                             ${rows.join('')}

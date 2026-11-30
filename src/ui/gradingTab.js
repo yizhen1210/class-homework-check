@@ -1657,7 +1657,7 @@ function ensureContactMissingModalElement() {
     modal.className = 'modal-overlay';
     modal.innerHTML = `
         <div class="modal-content" style="width:min(720px, 94vw); max-width:720px; text-align:left; padding:26px 28px;">
-            <p class="modal-title" style="text-align:center; margin-bottom:14px; white-space:normal;">已封存聯絡簿缺漏清單</p>
+            <p class="modal-title" style="text-align:center; margin-bottom:14px; white-space:normal;">聯絡簿缺漏清單</p>
             <div style="background:var(--bg); border:1px solid var(--line); border-radius:14px; padding:12px 14px; margin-bottom:12px;">
                 <div class="contact-missing-toolbar" style="margin-bottom:0;">
                     <div class="contact-missing-filters" id="archivedContactMissingFilters"></div>
@@ -1705,7 +1705,7 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
         if (!archivesLoaded) {
             if (metaEl) metaEl.textContent = '';
             if (filtersEl) filtersEl.innerHTML = '';
-            if (listEl) listEl.innerHTML = '<p class="empty-hint" style="padding:18px 10px;">載入已封存聯絡簿紀錄中…</p>';
+            if (listEl) listEl.innerHTML = '<p class="empty-hint" style="padding:18px 10px;">載入聯絡簿缺漏紀錄中…</p>';
             return;
         }
 
@@ -1720,12 +1720,11 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
 
         if (metaEl) {
             const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
-            metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆已封存聯絡簿${cutoffHint}`;
+            metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆聯絡簿紀錄${cutoffHint}`;
         }
 
         if (filtersEl) {
             const filterDefs = [
-                { key: 'all', label: `全部 (${summary.totals.studentCount}人)` },
                 { key: 'missing', label: `未繳 (${summary.totals.missing})` },
                 { key: 'unsigned', label: `未簽 (${summary.totals.unsigned})` },
                 { key: 'notWritten', label: `沒寫任務 (${summary.totals.notWritten})` },
@@ -1736,7 +1735,8 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
             ).join('');
             filtersEl.querySelectorAll('[data-acm-filter]').forEach(btn => {
                 btn.onclick = () => {
-                    archivedContactFilter = btn.getAttribute('data-acm-filter') || 'all';
+                    const clickedKey = btn.getAttribute('data-acm-filter') || 'all';
+                    archivedContactFilter = (archivedContactFilter === clickedKey) ? 'all' : clickedKey;
                     renderContent();
                 };
             });
@@ -1764,7 +1764,7 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
                 });
                 try {
                     await navigator.clipboard.writeText(reportText);
-                    showAlert('已複製已封存聯絡簿缺漏清單！');
+                    showAlert('已複製聯絡簿缺漏清單！');
                 } catch (e) {
                     showAlert(reportText);
                 }
@@ -1772,11 +1772,11 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
         }
 
         const emptyLabelMap = {
-            all: '目前無已封存聯絡簿缺漏紀錄',
-            missing: '目前無已封存聯絡簿未繳紀錄',
-            unsigned: '目前無已封存聯絡簿未簽紀錄',
-            notWritten: '目前無已封存聯絡簿沒寫任務紀錄',
-            uncorrected: '目前無已封存聯絡簿未訂正紀錄'
+            all: '目前無聯絡簿缺漏紀錄',
+            missing: '目前無聯絡簿未繳紀錄',
+            unsigned: '目前無聯絡簿未簽紀錄',
+            notWritten: '目前無聯絡簿沒寫任務紀錄',
+            uncorrected: '目前無聯絡簿未訂正紀錄'
         };
 
         const renderTagSpan = tag => {
@@ -1805,7 +1805,7 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
                     rows.push(`<div style="margin-top:4px;font-size:0.9em;"><span class="contact-tag-uncorrected">未訂正</span>：${dg.uncorrectedNames.map(n => escapeHtml(n)).join('、')}</div>`);
                 }
                 if (!rows.length) return '';
-                const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '已封存聯絡簿');
+                const titleDate = escapeHtml(dg.dateLabel || dg.shortDate || '聯絡簿');
                 return `<div class="contact-missing-item">
                     <div class="contact-missing-head" style="margin-bottom:2px;"><strong>${titleDate}</strong></div>
                     ${rows.join('')}

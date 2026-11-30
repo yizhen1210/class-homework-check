@@ -626,6 +626,35 @@ export function runAllDomainTests(assert) {
 
         const report = formatArchivedContactMissingReport(summary, { className: '608', filter: 'notWritten' });
         assert.strictEqual(report.includes('2號 李小華：11/26（沒寫任務）'), true, '報表應可依沒寫任務篩選輸出');
+        assert.strictEqual(report.includes('聯絡簿缺漏清單') && !report.includes('已封存聯絡簿缺漏清單'), true, '報表標題應為聯絡簿缺漏清單');
+
+        // resolveAssignmentISODate 優先順序與短日期測試（避免被 id 內的舊日期誤判）
+        assert.strictEqual(
+            resolveAssignmentISODate({ dateLabel: '11/26', timestamp: new Date('2026-11-26T16:00:00').getTime() }, 'daily-聯絡簿每日任務-2026-11-05-abc'),
+            '2026-11-26',
+            'dateLabel 短日期 11/26 應優先於 assignmentId 內的舊日期 2026-11-05'
+        );
+        assert.strictEqual(
+            resolveAssignmentISODate({ dateLabel: '11月26日', timestamp: new Date('2026-11-26T16:00:00').getTime() }, 'daily-聯絡簿每日任務-2026-11-05-abc'),
+            '2026-11-26',
+            '應支援中文月日 11月26日 解析'
+        );
+
+        // 自動換日無封存檔時，records 與今日已開始批改的聯絡簿亦應納入統計
+        const rolloverAid = 'daily-聯絡簿每日任務-2026-11-24';
+        const summaryWithRolloverAndToday = computeArchivedContactMissingSummary({
+            settings: contactSettings,
+            records: [
+                { studentId: 'cs1', studentName: '王小明', assignmentId: rolloverAid, assignmentName: '聯絡簿每日任務', status: '未繳', signStatus: '未簽名' },
+                { studentId: 'cs4', studentName: '陳全交', assignmentId: activeContactId, assignmentName: '聯絡簿每日任務', status: '已繳', signStatus: '已簽名' }
+            ],
+            gradingRecords: [
+                { studentId: 'cs2', assignmentId: rolloverAid, assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
+            ],
+            archiveDocsList: []
+        });
+        assert.strictEqual(summaryWithRolloverAndToday.archiveCount, 2, '應同時抓取自動換日遺留聯絡簿與今日已開始登記的聯絡簿');
+        assert.strictEqual(summaryWithRolloverAndToday.totals.studentCount, 3, '今日未繳的 cs1/cs2/cs3 與換日遺留缺漏應正確列入');
     }
 }
 

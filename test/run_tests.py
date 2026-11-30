@@ -907,7 +907,7 @@ def run_tests():
     t.assert_equal('margin-bottom: 4px;' in styles_text, True, "靜態邊距微調為 4px，維持原本四個按鈕與下方框 26px 總間距不變")
     t.assert_equal('padding: max(20px, calc(env(safe-area-inset-top, 0px) + 14px)) 0 22px;' in index_text, True, "index.html 導覽列按鈕下方留白應增高至 22px")
 
-    # 驗證已封存聯絡簿缺漏清單已合併至訂正與加點頁上方統計區（聯絡簿缺漏清單彈窗）
+    # 驗證聯絡簿缺漏清單彈窗（移除全部0人、標題為聯絡簿缺漏清單、正確抓取封存/換日/今日已登記聯絡簿缺漏）
     for sym in ('computeArchivedContactMissingSummary', 'formatArchivedContactMissingReport'):
         t.assert_equal(sym in rules_text and sym in index_text, True, f"rules.js 與 index.html 皆應包含 {sym}")
     for removed_id in ('archivedContactMissingCard', 'toggleArchivedContactMissingBtn'):
@@ -917,6 +917,12 @@ def run_tests():
         t.assert_equal(dom_id in grading_text and dom_id in index_text, True, f"訂正與加點統計彈窗應包含元件 #{dom_id}")
     t.assert_equal('globalContactMissingBtn' in app_text and 'globalContactMissingBtn' in index_text, True, "訂正與加點上方統計按鈕列應包含聯絡簿缺漏清單按鈕")
     t.assert_equal('openContactMissingModal' in grading_text and 'openContactMissingModal' in index_text, True, "gradingTab 與 index.html 應實作 openContactMissingModal 彈窗渲染邏輯")
+    t.assert_equal('已封存聯絡簿缺漏清單' not in grading_text and '已封存聯絡簿缺漏清單' not in index_text and '已封存聯絡簿缺漏清單' not in rules_text, True, "標題與報表應統一改為「聯絡簿缺漏清單」，不應保留「已封存聯絡簿缺漏清單」")
+    t.assert_equal('全部 (' not in grading_text and '全部 (' not in index_text, True, "聯絡簿缺漏清單應已移除「全部 (N人)」篩選按鈕")
+    t.assert_equal('archivedContactFilter === clickedKey' in grading_text and 'archivedContactFilter === clickedKey' in index_text, True, "四顆分類篩選鈕應支援再次點擊取消篩選")
+    t.assert_equal('extractDateFromText' in rules_text and 'extractDateFromText' in index_text, True, "resolveAssignmentISODate 應優先解析 dateLabel 短日期以免被 id 舊日期覆蓋")
+    t.assert_equal('entryKey: `rec_${aid}`' in rules_text and 'entryKey: `rec_${aid}`' in index_text, True, "collectUnifiedAssignmentEntries 應補齊僅存在 records 的歷史聯絡簿紀錄")
+    t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
 
     # Python 模擬驗證已封存聯絡簿缺漏清單規則（涵蓋未繳、未簽、沒寫任務、未訂正與補交消除）
     def sim_archived_contact_missing(arch_docs, live_recs, live_grading, students_list, cutoff=''):
