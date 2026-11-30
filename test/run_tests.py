@@ -6,6 +6,10 @@
 
 import sys
 import json
+import os
+import re
+import subprocess
+import tempfile
 from datetime import datetime
 
 class TestRunner:
@@ -923,6 +927,98 @@ def run_tests():
     t.assert_equal('extractDateFromText' in rules_text and 'extractDateFromText' in index_text, True, "resolveAssignmentISODate 應優先解析 dateLabel 短日期以免被 id 舊日期覆蓋")
     t.assert_equal('entryKey: `rec_${aid}`' in rules_text and 'entryKey: `rec_${aid}`' in index_text, True, "collectUnifiedAssignmentEntries 應補齊僅存在 records 的歷史聯絡簿紀錄")
     t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
+    t.assert_equal('hasAnySubmittedForAid' not in rules_text and 'hasAnySubmittedForAid' not in index_text, True, "computeArchivedContactMissingSummary 不應出現未定義變數 hasAnySubmittedForAid")
+
+    # JavaScriptCore 實執行回歸測試（確保無 ReferenceError / 語法錯誤）
+    jsc_bin = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc'
+    if os.path.exists(jsc_bin):
+        js_payload = """
+const _cmSettings = {
+  className: '608',
+  students: [
+    { id: 's1', seat: 1, name: '王小明' },
+    { id: 's2', seat: 2, name: '李小華' }
+  ],
+  subjects: [{ id: 'subj_c', name: '聯絡簿' }],
+  assignments: [{ id: 'daily-2026-11-30', subjectId: 'subj_c', name: '聯絡簿每日任務', needsSign: true }]
+};
+const _cmRecords = [
+  { studentId: 's1', assignmentId: 'daily-2026-11-30', status: '已繳', signStatus: '已簽名' }
+];
+const _cmGrading = [
+  { studentId: 's2', assignmentId: 'daily-2026-11-30', correctness: '沒寫任務' }
+];
+const _cmArchives = [
+  {
+    _id: '2026-11-28',
+    dateLabel: '2026/11/28',
+    assignments: [{ id: 'daily-2026-11-28', subjectName: '聯絡簿', name: '聯絡簿每日任務', needsSign: true }],
+    records: [
+      { studentId: 's1', assignmentId: 'daily-2026-11-28', status: '已繳', signStatus: '未簽名', correctness: '有錯', corrected: false },
+      { studentId: 's2', assignmentId: 'daily-2026-11-28', status: '未繳', signStatus: '未簽名', correctness: '' }
+    ]
+  }
+];
+const _cmSummary = computeArchivedContactMissingSummary({
+  settings: _cmSettings,
+  records: _cmRecords,
+  gradingRecords: _cmGrading,
+  archiveDocsList: _cmArchives
+});
+const _cmReport = formatArchivedContactMissingReport(_cmSummary, { className: '608', filter: 'all' });
+print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary.totals, header: _cmReport.split('\\n')[0] }));
+"""
+        rules_script = re.sub(r'^export\s+(?=(?:function|const|let|var|class)\s)', '', rules_text, flags=re.M) + js_payload
+        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+            tf.write(rules_script)
+            rules_tmp = tf.name
+        try:
+            res_rules = subprocess.run([jsc_bin, rules_tmp], capture_output=True, text=True)
+        finally:
+            os.unlink(rules_tmp)
+        t.assert_equal(res_rules.returncode, 0, f"rules.js 在 JavaScriptCore 執行應成功，錯誤：{res_rules.stdout} {res_rules.stderr}")
+        parsed_rules = json.loads(res_rules.stdout.strip())
+        t.assert_deep_equal(
+            parsed_rules,
+            {
+                'archiveCount': 2,
+                'totals': {'studentCount': 2, 'missing': 2, 'unsigned': 3, 'notWritten': 1, 'uncorrected': 1},
+                'header': '【608 聯絡簿缺漏清單】'
+            },
+            "rules.js computeArchivedContactMissingSummary 應正確統計今日與封存聯絡簿缺漏"
+        )
+
+        m_script = re.search(r'<script type="module">(.*?)</script>', index_text, re.S)
+        t.assert_equal(bool(m_script), True, "index.html 應包含 <script type=\"module\"> 區塊")
+        cleaned_index_script = re.sub(r'^\s*import\s+.*?;\s*$', '', m_script.group(1), flags=re.M)
+        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+            tf.write('async function __syntaxCheck__() {\n' + cleaned_index_script + '\n}\nprint("OK");\n')
+            syntax_tmp = tf.name
+        try:
+            res_syntax = subprocess.run([jsc_bin, syntax_tmp], capture_output=True, text=True)
+        finally:
+            os.unlink(syntax_tmp)
+        t.assert_equal(res_syntax.returncode, 0, f"index.html 腳本應通過 JavaScriptCore 語法檢查，錯誤：{res_syntax.stdout} {res_syntax.stderr}")
+
+        m_rules_block = re.search(
+            r'(\s*const STATUS_LIST =.*?)\n\s*function resolveLostAssignments\(',
+            index_text,
+            re.S
+        )
+        t.assert_equal(bool(m_rules_block), True, "應可自 index.html 萃取聯絡簿缺漏計算函式區塊")
+        m_today_fn = re.search(r'(function todayStr\(\)\s*\{.*?\n\s*\})', index_text, re.S)
+        m_iso_fn = re.search(r'(function todayISODate\(\)\s*\{.*?\n\s*\})', index_text, re.S)
+        t.assert_equal(bool(m_today_fn) and bool(m_iso_fn), True, "應可自 index.html 萃取 todayStr 與 todayISODate 函式")
+        with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
+            tf.write(m_today_fn.group(1) + '\n' + m_iso_fn.group(1) + '\n' + m_rules_block.group(1) + '\n' + js_payload)
+            idx_rules_tmp = tf.name
+        try:
+            res_idx_rules = subprocess.run([jsc_bin, idx_rules_tmp], capture_output=True, text=True)
+        finally:
+            os.unlink(idx_rules_tmp)
+        t.assert_equal(res_idx_rules.returncode, 0, f"index.html 聯絡簿缺漏計算函式在 JavaScriptCore 執行應成功，錯誤：{res_idx_rules.stdout} {res_idx_rules.stderr}")
+        parsed_idx = json.loads(res_idx_rules.stdout.strip())
+        t.assert_deep_equal(parsed_idx, parsed_rules, "index.html 與 rules.js 計算之聯絡簿缺漏統計應完全一致")
 
     # Python 模擬驗證已封存聯絡簿缺漏清單規則（涵蓋未繳、未簽、沒寫任務、未訂正與補交消除）
     def sim_archived_contact_missing(arch_docs, live_recs, live_grading, students_list, cutoff=''):

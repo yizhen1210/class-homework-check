@@ -1861,7 +1861,7 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
             : `<p class="empty-hint" style="padding:18px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
     };
 
-    renderContent();
     modal.style.display = 'flex';
+    renderContent();
 }
 

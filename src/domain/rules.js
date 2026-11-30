@@ -1133,7 +1133,7 @@ export function computeArchivedContactMissingSummary({
 
             // 若僅存在 gradingRecords（無封存也無任何繳交紀錄）或今日尚未開始收集已繳，不將全班誤判為未繳／未簽
             const checkSubmitAndSign = entry.isActiveContact
-                ? hasAnySubmittedForAid
+                ? hasAnyLiveSubmittedForAid
                 : (!!archDoc || hasAnyRecForAid);
 
             const isMissing = checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失';

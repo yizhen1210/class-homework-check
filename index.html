@@ -1813,7 +1813,7 @@
                     const isLeave = isRecordLeave(liveRec, archRec);
 
                     const checkSubmitAndSign = entry.isActiveContact
-                        ? hasAnySubmittedForAid
+                        ? hasAnyLiveSubmittedForAid
                         : (!!archDoc || hasAnyRecForAid);
 
                     const isMissing = checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失';
@@ -4691,8 +4691,8 @@
                     : `<p class="empty-hint" style="padding:18px 10px;">${emptyLabelMap[archivedContactFilter] || emptyLabelMap.all}</p>`;
             };
 
-            renderContent();
             modal.style.display = 'flex';
+            renderContent();
         }
 
         function openTodayLeaveModal() {
