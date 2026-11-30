@@ -925,8 +925,8 @@ def run_tests():
     t.assert_equal('全部 (' not in grading_text and '全部 (' not in index_text, True, "聯絡簿缺漏清單應已移除「全部 (N人)」篩選按鈕")
     t.assert_equal('archivedContactFilter === clickedKey' in grading_text and 'archivedContactFilter === clickedKey' in index_text, True, "四顆分類篩選鈕應支援再次點擊取消篩選")
     t.assert_equal('extractDateFromText' in rules_text and 'extractDateFromText' in index_text, True, "resolveAssignmentISODate 應優先解析 dateLabel 短日期以免被 id 舊日期覆蓋")
-    t.assert_equal('entryKey: `rec_${aid}`' not in rules_text and 'entryKey: `rec_${aid}`' not in index_text, True, "collectUnifiedAssignmentEntries 不應將未封存孤立 records 還原成歷史聯絡簿項目")
-    t.assert_equal('if (!e.archiveDoc) return false;' in rules_text and 'if (!e.archiveDoc) return false;' in index_text, True, "computeArchivedContactMissingSummary 應要求非今日聯絡簿必須具備實際封存文件")
+    t.assert_equal('mCompact' in rules_text and 'mCompact' in index_text, True, "extractDateFromText 應支援 4 位數緊湊月日 (如 1126、1127) 解析")
+    t.assert_equal('isSchoolDay(e.isoDate' in rules_text and 'isSchoolDay(e.isoDate' in index_text, True, "computeArchivedContactMissingSummary 應以 isSchoolDay 過濾非上課日之未封存聯絡簿紀錄")
     t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
     t.assert_equal('hasAnySubmittedForAid' not in rules_text and 'hasAnySubmittedForAid' not in index_text, True, "computeArchivedContactMissingSummary 不應出現未定義變數 hasAnySubmittedForAid")
 
@@ -945,15 +945,18 @@ const _cmSettings = {
 };
 const _cmRecords = [
   { studentId: 's1', assignmentId: 'daily-2026-11-30', status: '已繳', signStatus: '已簽名' },
-  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', status: '未繳', signStatus: '未簽名' }
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-26', assignmentName: '聯絡簿每日任務', status: '已繳', signStatus: '已簽名' },
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', status: '已繳', signStatus: '未簽名' }
 ];
 const _cmGrading = [
   { studentId: 's2', assignmentId: 'daily-2026-11-30', correctness: '沒寫任務' },
+  { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-05-old', assignmentName: '聯絡簿每日任務', correctness: '' },
   { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
 ];
 const _cmArchives = [
   {
     _id: '2026-11-28',
+    timestamp: new Date('2026-11-28T16:00:00').getTime(),
     dateLabel: '2026/11/28',
     assignments: [{ id: 'daily-2026-11-28', subjectName: '聯絡簿', name: '聯絡簿每日任務', needsSign: true }],
     records: [
@@ -962,7 +965,18 @@ const _cmArchives = [
     ]
   },
   {
+    _id: '2026-11-27-compact',
+    timestamp: new Date('2026-11-27T16:00:00').getTime(),
+    dateLabel: '1127',
+    assignments: [{ id: 'daily-聯絡簿每日任務-2026-11-05-old', subjectName: '聯絡簿', name: '聯絡簿每日任務', needsSign: true }],
+    records: [
+      { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-05-old', status: '已繳', signStatus: '已簽名', correctness: '全對' },
+      { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-05-old', status: '已繳', signStatus: '已簽名', correctness: '沒寫任務' }
+    ]
+  },
+  {
     _id: '2026-11-07-blank',
+    timestamp: new Date('2026-11-07T16:00:00').getTime(),
     dateLabel: '2026/11/07',
     assignments: [{ id: 'daily-聯絡簿每日任務-2026-11-07-blank', subjectName: '聯絡簿', name: '聯絡簿每日任務', needsSign: true }],
     records: [
@@ -978,9 +992,19 @@ const _cmSummary = computeArchivedContactMissingSummary({
   archiveDocsList: _cmArchives
 });
 const _cmReport = formatArchivedContactMissingReport(_cmSummary, { className: '608', filter: 'all' });
+const _shortDates = (_cmSummary.dateGroups || []).map(d => d.shortDate);
 const _hasNov7 = (_cmSummary.dateGroups || []).some(d => (d.shortDate || '').includes('11/7') || (d.dateLabel || '').includes('11/07'));
+const _compact1126Iso = resolveAssignmentISODate({ dateLabel: '1126', timestamp: new Date('2026-11-26T16:00:00').getTime() }, 'daily-聯絡簿每日任務-2026-11-05-old');
 const _uuidIso = resolveAssignmentISODate({ dateLabel: '', name: '聯絡簿每日任務' }, 'abc11-7def-4123-89ab-cdef01234567');
-print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary.totals, header: _cmReport.split('\\n')[0], hasNov7: _hasNov7, uuidIso: _uuidIso }));
+print(JSON.stringify({
+  archiveCount: _cmSummary.archiveCount,
+  totals: _cmSummary.totals,
+  shortDates: _shortDates,
+  header: _cmReport.split('\\n')[0],
+  hasNov7: _hasNov7,
+  compact1126Iso: _compact1126Iso,
+  uuidIso: _uuidIso
+}));
 """
         rules_script = re.sub(r'^export\s+(?=(?:function|const|let|var|class)\s)', '', rules_text, flags=re.M) + js_payload
         with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
@@ -995,13 +1019,15 @@ print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary
         t.assert_deep_equal(
             parsed_rules,
             {
-                'archiveCount': 2,
-                'totals': {'studentCount': 2, 'missing': 2, 'unsigned': 3, 'notWritten': 1, 'uncorrected': 1},
+                'archiveCount': 4,
+                'totals': {'studentCount': 2, 'missing': 3, 'unsigned': 4, 'notWritten': 2, 'uncorrected': 1},
+                'shortDates': ['今日', '11/28', '11/27', '11/26'],
                 'header': '【608 聯絡簿缺漏清單】',
                 'hasNov7': False,
+                'compact1126Iso': '2026-11-26',
                 'uuidIso': ''
             },
-            "rules.js computeArchivedContactMissingSummary 應過濾 11/7 孤立與空白封存檔並正確統計今日與封存聯絡簿缺漏"
+            "rules.js computeArchivedContactMissingSummary 應同時保留 11/27 緊湊日期封存檔與 11/26 平日換日紀錄並過濾週六 11/7"
         )
 
         m_script = re.search(r'<script type="module">(.*?)</script>', index_text, re.S)
@@ -1024,9 +1050,10 @@ print(JSON.stringify({ archiveCount: _cmSummary.archiveCount, totals: _cmSummary
         t.assert_equal(bool(m_rules_block), True, "應可自 index.html 萃取聯絡簿缺漏計算函式區塊")
         m_today_fn = re.search(r'(function todayStr\(\)\s*\{.*?\n\s*\})', index_text, re.S)
         m_iso_fn = re.search(r'(function todayISODate\(\)\s*\{.*?\n\s*\})', index_text, re.S)
-        t.assert_equal(bool(m_today_fn) and bool(m_iso_fn), True, "應可自 index.html 萃取 todayStr 與 todayISODate 函式")
+        m_school_day_fn = re.search(r'(function isSchoolDay\(dateStr, st\)\s*\{.*?)(?=\n\s*function ensureDailyAssignments)', index_text, re.S)
+        t.assert_equal(bool(m_today_fn) and bool(m_iso_fn) and bool(m_school_day_fn), True, "應可自 index.html 萃取 todayStr、todayISODate 與 isSchoolDay 函式")
         with tempfile.NamedTemporaryFile('w', suffix='.js', delete=False, encoding='utf-8') as tf:
-            tf.write(m_today_fn.group(1) + '\n' + m_iso_fn.group(1) + '\n' + m_rules_block.group(1) + '\n' + js_payload)
+            tf.write(m_today_fn.group(1) + '\n' + m_iso_fn.group(1) + '\n' + m_school_day_fn.group(1) + '\n' + m_rules_block.group(1) + '\n' + js_payload)
             idx_rules_tmp = tf.name
         try:
             res_idx_rules = subprocess.run([jsc_bin, idx_rules_tmp], capture_output=True, text=True)

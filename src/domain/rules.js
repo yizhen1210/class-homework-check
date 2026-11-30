@@ -631,6 +631,10 @@ function extractDateFromText(text, refYear, allowShort = true) {
             return `${m4[1]}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
         }
     }
+    const m8 = str.match(/(?:^|\D)(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:\D|$)/);
+    if (m8) {
+        return `${m8[1]}-${m8[2]}-${m8[3]}`;
+    }
     if (!allowShort) return '';
     const m2 = str.match(/(?:^|[\s/（(\[【]|[^\dPp頁.])(\d{1,2})[/.-](\d{1,2})(?:$|[\s)）\]】]|[^\d])/);
     if (m2) {
@@ -645,6 +649,10 @@ function extractDateFromText(text, refYear, allowShort = true) {
         if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
             return `${refYear}-${String(mo).padStart(2, '0')}-${String(da).padStart(2, '0')}`;
         }
+    }
+    const mCompact = str.match(/(?:^|[\s（(\[【])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:$|[\s)）\]】]|[^\d])/);
+    if (mCompact) {
+        return `${refYear}-${mCompact[1]}-${mCompact[2]}`;
     }
     return '';
 }
@@ -857,9 +865,44 @@ export function collectUnifiedAssignmentEntries({
         });
     });
 
+    (records || []).forEach(r => {
+        if (!r || !r.assignmentId) return;
+        const aid = r.assignmentId;
+        if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
+        const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
+        if (!m) return;
+        const isoFromAid = `${m[1]}-${m[2]}-${m[3]}`;
+        if (!isSchoolDay(isoFromAid, (st && st.semester) || {})) return;
+        const hasRealProgress = (records || []).some(x =>
+            x && x.assignmentId === aid &&
+            (x.status === '已繳' || x.signStatus === '已簽名' || x.signStatus === '已簽')
+        );
+        if (!hasRealProgress) return;
+
+        coveredArchiveAids.add(aid);
+        const dateLabel = `${m[1]}/${m[2]}/${m[3]}`;
+        const resolvedName = r.assignmentName || '聯絡簿每日任務';
+        archivedEntries.push({
+            entryKey: `rec_${aid}`,
+            assignmentId: aid,
+            archiveDocId: '',
+            name: resolvedName,
+            subjectName: '聯絡簿',
+            needsSign: true,
+            signOnly: false,
+            dateLabel,
+            isoDate: isoFromAid,
+            timestamp: r.updatedAt || new Date(`${isoFromAid}T12:00:00`).getTime(),
+            isActive: false,
+            isActiveContact: false,
+            archiveDoc: null,
+            useLive: true
+        });
+    });
+
     archivedEntries.sort((a, b) => {
-        const keyA = getAssignmentDateKey(a, a.assignmentId);
-        const keyB = getAssignmentDateKey(b, b.assignmentId);
+        const keyA = a.isoDate || getAssignmentDateKey(a, a.assignmentId);
+        const keyB = b.isoDate || getAssignmentDateKey(b, b.assignmentId);
         if (keyA && keyB && keyA !== keyB) return keyB.localeCompare(keyA);
         if ((b.timestamp || 0) !== (a.timestamp || 0)) return (b.timestamp || 0) - (a.timestamp || 0);
         return (b.name || '').localeCompare(a.name || '', 'zh-Hant');
@@ -1035,20 +1078,25 @@ export function computeArchivedContactMissingSummary({
             const hasGradeProgress = (gradingRecords || []).some(g => g && g.assignmentId === aid && !!g.correctness);
             return hasRecProgress || hasGradeProgress;
         }
-        if (!e.archiveDoc) return false;
         const aid = e.assignmentId;
-        const archDocAsgLen = Array.isArray(e.archiveDoc.assignments) ? e.archiveDoc.assignments.length : 0;
-        const hasArchRecProgress = (e.archiveDoc.records || []).some(r =>
-            r && (r.assignmentId === aid || archDocAsgLen <= 1) &&
-            (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽' || !!r.correctness)
-        );
         const hasLiveRecProgress = e.useLive && (records || []).some(r =>
             r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽')
         );
         const hasLiveGradeProgress = e.useLive && (gradingRecords || []).some(g =>
             g && g.assignmentId === aid && !!g.correctness
         );
-        return hasArchRecProgress || hasLiveRecProgress || hasLiveGradeProgress;
+        if (e.archiveDoc) {
+            const archDocAsgLen = Array.isArray(e.archiveDoc.assignments) ? e.archiveDoc.assignments.length : 0;
+            const hasArchRecProgress = (e.archiveDoc.records || []).some(r =>
+                r && (r.assignmentId === aid || archDocAsgLen <= 1) &&
+                (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽' || !!r.correctness)
+            );
+            return hasArchRecProgress || hasLiveRecProgress || hasLiveGradeProgress;
+        }
+        const isDatedDailyId = /^daily-.+-(\d{4})-(\d{2})-(\d{2})/.test(String(aid || ''));
+        if (!isDatedDailyId) return false;
+        if (!e.isoDate || !isSchoolDay(e.isoDate, (settings && settings.semester) || {})) return false;
+        return hasLiveRecProgress || hasLiveGradeProgress;
     });
 
     const studentMap = new Map();
@@ -1115,8 +1163,8 @@ export function computeArchivedContactMissingSummary({
 
             const status = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
             const signStatus = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
-            const correctness = (liveG && liveG.correctness !== undefined) ? liveG.correctness : (archRec ? (archRec.correctness || '') : '');
-            const isCorrected = (liveG && liveG.corrected !== undefined) ? !!liveG.corrected : (archRec ? !!archRec.corrected : false);
+            const correctness = (liveG && liveG.correctness) ? liveG.correctness : (archRec ? (archRec.correctness || '') : '');
+            const isCorrected = !!((liveG && liveG.corrected) || (archRec && archRec.corrected));
             const isLeave = isRecordLeave(liveRec, archRec);
 
             // 若無任何繳交／簽名登記，不將全班誤判為未繳／未簽
