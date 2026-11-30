@@ -206,7 +206,7 @@ export function formatStudentCell(name, compactCols) {
  */
 export function getAssignmentDateKey(info = {}, id = '') {
     const str = `${info.dateLabel || ''} ${info.name || ''} ${id || ''}`;
-    const m4 = str.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+    const m4 = str.match(/(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/);
     if (m4) {
         return `${m4[1]}-${m4[2].padStart(2, '0')}-${m4[3].padStart(2, '0')}`;
     }
@@ -624,7 +624,7 @@ export function sanitizeArchiveRecords(records) {
 function extractDateFromText(text, refYear, allowShort = true) {
     const str = String(text || '').trim();
     if (!str) return '';
-    const m4 = str.match(/(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+    const m4 = str.match(/(\d{4})[/.-](\d{1,2})[/.-](\d{1,2})/);
     if (m4) {
         const mo = Number(m4[2]), da = Number(m4[3]);
         if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
@@ -844,7 +844,7 @@ export function collectUnifiedAssignmentEntries({
         if (!isContact) return;
 
         coveredArchiveAids.add(aid);
-        const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
+        const m = String(aid).match(/^daily-(?:.+-)?(\d{4})-(\d{2})-(\d{2})/);
         const dateLabel = m ? `${m[1]}/${m[2]}/${m[3]}` : '';
         const infoObj = { dateLabel, name: g.assignmentName, timestamp: g.updatedAt };
         archivedEntries.push({
@@ -869,7 +869,7 @@ export function collectUnifiedAssignmentEntries({
         if (!r || !r.assignmentId) return;
         const aid = r.assignmentId;
         if (coveredArchiveAids.has(aid) || activeNonContactIds.has(aid) || activeContactIds.has(aid)) return;
-        const m = String(aid).match(/^daily-.+-(\d{4})-(\d{2})-(\d{2})/);
+        const m = String(aid).match(/^daily-(?:.+-)?(\d{4})-(\d{2})-(\d{2})/);
         if (!m) return;
         const isoFromAid = `${m[1]}-${m[2]}-${m[3]}`;
         if (!isSchoolDay(isoFromAid, (st && st.semester) || {})) return;
@@ -1071,7 +1071,7 @@ export function computeArchivedContactMissingSummary({
     }).filter(e => {
         const isContact = e.name === '聯絡簿每日任務' || (e.name && e.name.includes('聯絡簿')) || e.subjectName === '聯絡簿' || (e.assignmentId && String(e.assignmentId).startsWith('daily-'));
         if (!isContact) return false;
-        if (cutoff && e.isoDate && e.isoDate <= cutoff) return false;
+        if (cutoff && e.isoDate && e.isoDate < cutoff) return false;
         if (e.isActiveContact) {
             const aid = e.assignmentId;
             const hasRecProgress = (records || []).some(r => r && r.assignmentId === aid && (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽'));
@@ -1093,7 +1093,7 @@ export function computeArchivedContactMissingSummary({
             );
             return hasArchRecProgress || hasLiveRecProgress || hasLiveGradeProgress;
         }
-        const isDatedDailyId = /^daily-.+-(\d{4})-(\d{2})-(\d{2})/.test(String(aid || ''));
+        const isDatedDailyId = /^daily-(?:.+-)?(\d{4})-(\d{2})-(\d{2})/.test(String(aid || ''));
         if (!isDatedDailyId) return false;
         if (!e.isoDate || !isSchoolDay(e.isoDate, (settings && settings.semester) || {})) return false;
         return hasLiveRecProgress || hasLiveGradeProgress;
@@ -1150,6 +1150,15 @@ export function computeArchivedContactMissingSummary({
             (r.status === '已繳' || r.signStatus === '已簽名' || r.signStatus === '已簽')
         ));
         const hasAnySubmittedOrSigned = hasArchSubmittedOrSigned || hasLiveSubmittedOrSigned;
+        const hasArchGradedSubmitted = !!(archDoc && (archDoc.records || []).some(r =>
+            r && (r.assignmentId === id || archDocAsgLen <= 1) &&
+            (r.correctness === '全對' || r.correctness === '有錯')
+        ));
+        const hasLiveGradedSubmitted = !!(entry.useLive && (gradingRecords || []).some(g =>
+            g && g.assignmentId === id &&
+            (g.correctness === '全對' || g.correctness === '有錯')
+        ));
+        const hasAnyGradedSubmitted = hasArchGradedSubmitted || hasLiveGradedSubmitted;
 
         students.forEach(s => {
             if (isPulledOut(s, entry.subjectName, entry.name)) return;
@@ -1167,10 +1176,14 @@ export function computeArchivedContactMissingSummary({
             const isCorrected = !!((liveG && liveG.corrected) || (archRec && archRec.corrected));
             const isLeave = isRecordLeave(liveRec, archRec);
 
-            // 若無任何繳交／簽名登記，不將全班誤判為未繳／未簽
+            // 若無任何繳交／簽名登記，不將全班誤判為未簽；若歷史聯絡簿已批改但無 records，則對尚未批改者推斷未繳
             const checkSubmitAndSign = hasAnySubmittedOrSigned;
+            const inferMissingFromGradingOnly = !entry.isActiveContact && !hasAnySubmittedOrSigned && hasAnyGradedSubmitted;
 
-            const isMissing = checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失';
+            const isMissing = (
+                (checkSubmitAndSign && (status !== '已繳') && correctness !== '遺失') ||
+                (inferMissingFromGradingOnly && (status !== '已繳') && !correctness)
+            );
             const isUnsigned = checkSubmitAndSign && signStatus !== '已簽名';
             const isNotWritten = correctness === '沒寫任務';
             const isUncorrected = correctness === '有錯' && !isCorrected;

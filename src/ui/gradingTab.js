@@ -1719,7 +1719,7 @@ export function openContactMissingModal({ settings, records, gradingRecords, sta
         });
 
         if (metaEl) {
-            const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 之後）` : '';
+            const cutoffHint = summary.cutoffDate ? `（僅顯示 ${summary.cutoffDate} 起）` : '';
             metaEl.textContent = `共 ${summary.totals.studentCount} 位學生尚有缺漏｜統計 ${summary.archiveCount} 筆聯絡簿紀錄${cutoffHint}`;
         }
 

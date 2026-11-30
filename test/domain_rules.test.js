@@ -615,14 +615,21 @@ export function runAllDomainTests(assert) {
         });
         assert.strictEqual(summaryAfterMakeup.students.some(x => x.studentId === 'cs1'), false, '王小明補繳、補簽並訂正完成後應從缺漏清單移除');
 
-        // 期中結算基準日過濾
+        // 期中結算基準日過濾（聯絡簿缺漏清單採「包含基準日當天」規則，僅過濾 < cutoff 的較早日期）
         const summaryCutoff = computeArchivedContactMissingSummary({
+            settings: { ...contactSettings, midtermCutoffDate: '2026-11-26' },
+            records: liveRecs,
+            gradingRecords: [],
+            archiveDocsList: contactArchives
+        });
+        assert.strictEqual(summaryCutoff.archiveCount, 1, '設定 2026-11-26 為基準日時應包含 11/26 當天並排除 11/25');
+        const summaryCutoffIncl = computeArchivedContactMissingSummary({
             settings: { ...contactSettings, midtermCutoffDate: '2026-11-25' },
             records: liveRecs,
             gradingRecords: [],
             archiveDocsList: contactArchives
         });
-        assert.strictEqual(summaryCutoff.archiveCount, 1, '設定期中結算基準日後應僅保留基準日之後的封存聯絡簿');
+        assert.strictEqual(summaryCutoffIncl.archiveCount, 2, '設定 2026-11-25 為基準日時應同時包含 11/25 與 11/26 兩天');
 
         const report = formatArchivedContactMissingReport(summary, { className: '608', filter: 'notWritten' });
         assert.strictEqual(report.includes('2號 李小華：11/26（沒寫任務）'), true, '報表應可依沒寫任務篩選輸出');
@@ -689,6 +696,28 @@ export function runAllDomainTests(assert) {
         assert.strictEqual(summaryWithGhostAndToday.archiveCount, 2, '應保留今日聯絡簿與平日 11/26 自動換日遺留聯絡簿，同時排除週六 11/7 孤立與空白封存檔');
         assert.deepStrictEqual(summaryWithGhostAndToday.dateGroups.map(d => d.shortDate), ['今日', '11/26'], '日期分組應僅包含今日與 11/26，不含 11/7');
         assert.strictEqual(summaryWithGhostAndToday.totals.studentCount, 3, '今日或 11/26 未繳且未簽的 cs1/cs2/cs3 應正確計入（cs4 已繳且已簽）');
+
+        // 僅有 gradingRecords（如 2026/11/18、2026/11/06 聯絡簿每日任務）且設定 11/06 為結算基準日時，應包含 11/06 並推斷未批改學生為未繳
+        const g1118Aid = 'daily-聯絡簿每日任務-2026-11-18';
+        const g1106Aid = 'daily-聯絡簿每日任務-2026-11-06';
+        const g1105Aid = 'daily-聯絡簿每日任務-2026-11-05';
+        const summaryGradingOnly = computeArchivedContactMissingSummary({
+            settings: { ...contactSettings, midtermCutoffDate: '2026-11-06' },
+            records: [],
+            gradingRecords: [
+                { studentId: 'cs1', assignmentId: g1118Aid, assignmentName: '聯絡簿每日任務', correctness: '全對' },
+                { studentId: 'cs4', assignmentId: g1118Aid, assignmentName: '聯絡簿每日任務', correctness: '全對' },
+                { studentId: 'cs1', assignmentId: g1106Aid, assignmentName: '聯絡簿每日任務', correctness: '全對' },
+                { studentId: 'cs4', assignmentId: g1106Aid, assignmentName: '聯絡簿每日任務', correctness: '全對' },
+                { studentId: 'cs1', assignmentId: g1105Aid, assignmentName: '聯絡簿每日任務', correctness: '全對' }
+            ],
+            archiveDocsList: []
+        });
+        assert.strictEqual(summaryGradingOnly.archiveCount, 2, '應包含 11/18 與基準日 11/06 兩筆聯絡簿並排除 11/05');
+        assert.deepStrictEqual(summaryGradingOnly.dateGroups.map(d => d.shortDate), ['11/18', '11/6'], '日期分組應正確顯示 11/18 與 11/6');
+        assert.strictEqual(summaryGradingOnly.students.some(x => x.studentId === 'cs1' || x.studentId === 'cs4'), false, '已批改為全對之學生不應被誤判為未繳');
+        const cs2GradingOnly = summaryGradingOnly.students.find(x => x.studentId === 'cs2');
+        assert.deepStrictEqual(cs2GradingOnly.dateItems.map(i => [i.shortDate, i.tags]), [['11/18', ['未繳']], ['11/6', ['未繳']]], '尚未批改的學生應在 11/18 與 11/6 標記為未繳');
     }
 }
 

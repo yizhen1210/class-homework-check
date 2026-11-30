@@ -927,6 +927,9 @@ def run_tests():
     t.assert_equal('extractDateFromText' in rules_text and 'extractDateFromText' in index_text, True, "resolveAssignmentISODate 應優先解析 dateLabel 短日期以免被 id 舊日期覆蓋")
     t.assert_equal('mCompact' in rules_text and 'mCompact' in index_text, True, "extractDateFromText 應支援 4 位數緊湊月日 (如 1126、1127) 解析")
     t.assert_equal('isSchoolDay(e.isoDate' in rules_text and 'isSchoolDay(e.isoDate' in index_text, True, "computeArchivedContactMissingSummary 應以 isSchoolDay 過濾非上課日之未封存聯絡簿紀錄")
+    t.assert_equal('if (cutoff && e.isoDate && e.isoDate < cutoff) return false;' in rules_text and 'if (cutoff && e.isoDate && e.isoDate < cutoff) return false;' in index_text, True, "聯絡簿缺漏清單之期中基準日過濾應採 < cutoff 以包含基準日當天")
+    t.assert_equal('inferMissingFromGradingOnly' in rules_text and 'inferMissingFromGradingOnly' in index_text, True, "歷史聯絡簿若僅有 gradingRecords 批改紀錄亦應為未批改學生標記未繳")
+    t.assert_equal('僅顯示 ${summary.cutoffDate} 起' in grading_text and '僅顯示 ${summary.cutoffDate} 起' in index_text, True, "彈窗摘要提示應顯示「僅顯示基準日起」")
     t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
     t.assert_equal('hasAnySubmittedForAid' not in rules_text and 'hasAnySubmittedForAid' not in index_text, True, "computeArchivedContactMissingSummary 不應出現未定義變數 hasAnySubmittedForAid")
 
@@ -936,6 +939,7 @@ def run_tests():
         js_payload = """
 const _cmSettings = {
   className: '608',
+  midtermCutoffDate: '2026-11-06',
   students: [
     { id: 's1', seat: 1, name: '王小明' },
     { id: 's2', seat: 2, name: '李小華' }
@@ -951,6 +955,9 @@ const _cmRecords = [
 const _cmGrading = [
   { studentId: 's2', assignmentId: 'daily-2026-11-30', correctness: '沒寫任務' },
   { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-05-old', assignmentName: '聯絡簿每日任務', correctness: '' },
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-18', assignmentName: '聯絡簿每日任務', correctness: '全對' },
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-06', assignmentName: '聯絡簿每日任務', correctness: '全對' },
+  { studentId: 's1', assignmentId: 'daily-聯絡簿每日任務-2026-11-05', assignmentName: '聯絡簿每日任務', correctness: '全對' },
   { studentId: 's2', assignmentId: 'daily-聯絡簿每日任務-2026-11-07', assignmentName: '聯絡簿每日任務', correctness: '沒寫任務' }
 ];
 const _cmArchives = [
@@ -1019,15 +1026,15 @@ print(JSON.stringify({
         t.assert_deep_equal(
             parsed_rules,
             {
-                'archiveCount': 4,
-                'totals': {'studentCount': 2, 'missing': 3, 'unsigned': 4, 'notWritten': 2, 'uncorrected': 1},
-                'shortDates': ['今日', '11/28', '11/27', '11/26'],
+                'archiveCount': 6,
+                'totals': {'studentCount': 2, 'missing': 5, 'unsigned': 4, 'notWritten': 2, 'uncorrected': 1},
+                'shortDates': ['今日', '11/28', '11/27', '11/26', '11/18', '11/6'],
                 'header': '【608 聯絡簿缺漏清單】',
                 'hasNov7': False,
                 'compact1126Iso': '2026-11-26',
                 'uuidIso': ''
             },
-            "rules.js computeArchivedContactMissingSummary 應同時保留 11/27 緊湊日期封存檔與 11/26 平日換日紀錄並過濾週六 11/7"
+            "rules.js computeArchivedContactMissingSummary 應包含 11/18 與基準日 11/06 之僅批改紀錄並過濾 11/05 與週六 11/7"
         )
 
         m_script = re.search(r'<script type="module">(.*?)</script>', index_text, re.S)
@@ -1069,7 +1076,7 @@ print(JSON.stringify({
         for s in students_list:
             items = []
             for d in arch_docs:
-                if cutoff and d['isoDate'] <= cutoff:
+                if cutoff and d['isoDate'] < cutoff:
                     continue
                 rec = next((r for r in d['records'] if r['studentId'] == s['id']), {})
                 if rec.get('pulledOut'):
