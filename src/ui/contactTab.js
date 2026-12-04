@@ -12,7 +12,10 @@ import {
     todayISODate,
     deriveRecordStatus,
     deriveRecordSign,
-    isRecordLeave
+    isRecordLeave,
+    getEffectivePrevDayLeaveSet,
+    getTodayLeaveTagLabel,
+    resolveLiveStatusLeavePatch
 } from '../domain/rules.js';
 
 import {
@@ -32,7 +35,7 @@ import { addDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-fires
 const $ = id => document.getElementById(id);
 let contactViewMode = 'seat';
 
-function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs) {
+function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet = null) {
     const sName = escapeHtml(s.name);
     if (isPulledOut(s, dSubj ? dSubj.name : '')) {
         return `<div class="daily-row no-sign">
@@ -48,7 +51,7 @@ function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs) {
     const rec = recs.find(r => r.studentId === s.id && r.assignmentId === dailyAsg.id);
     const dStatus = deriveRecordStatus(rec, '未繳');
     const dSign = deriveRecordSign(rec, '未簽名');
-    const dLeave = isRecordLeave(rec, null);
+    const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: dStatus, rec, prevDayLeaveSet });
     const dSignDisplay = dSign === '未簽名' ? '未簽' : dSign;
     const g = gradingRecs.find(x => x.studentId === s.id && x.assignmentId === dailyAsg.id);
     const dGrade = g ? g.correctness : '';
@@ -57,7 +60,7 @@ function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs) {
     const statusBtn = `<button type="button" class="cell-status-btn ${badgeClass(dStatus)}" data-daily-status-toggle>${escapeHtml(dStatus)}</button>`;
     const signBtn = `<button type="button" class="cell-status-btn cell-sign-btn ${signClass(dSign)}" data-daily-sign-toggle>${escapeHtml(dSignDisplay)}</button>`;
     const correctedBtn = `<button type="button" class="corrected-btn ${g && g.corrected ? 'active' : ''}" data-daily-corrected="1" style="visibility:${showCorrected ? 'visible' : 'hidden'};pointer-events:${showCorrected ? 'auto' : 'none'}">${g && g.corrected ? '✓訂正' : '訂正'}</button>`;
-    const leaveBadge = dLeave ? `<span class="leave-tag" style="margin-left:6px">請假</span>` : '';
+    const leaveBadge = leaveTagLabel ? `<span class="leave-tag" style="margin-left:6px">${escapeHtml(leaveTagLabel)}</span>` : '';
 
     return `<div class="daily-row" data-daily-student="${escapeHtml(s.id)}">
         <span class="student-name">${sName}${leaveBadge}</span>
@@ -144,17 +147,24 @@ export function renderContactTab(records, gradingRecords, settings, isAdmin = fa
         dailyBox.innerHTML = '<p class="empty-hint">目前沒有「聯絡簿每日任務」這項作業</p>';
     } else {
         const dSubj = (st.subjects || []).find(x => x.id === dailyAsg.subjectId);
+        const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+            targetIsoDate: todayISODate(),
+            settings: st,
+            records: recs,
+            archiveDocsList: window.__archiveDocsList || null,
+            archiveDocsMap: window.__archiveDocsMap || {}
+        });
         if (contactViewMode === 'group') {
             dailyBox.innerHTML = (st.groups || []).map(g => {
                 const gStudents = sortBySeat((st.students || []).filter(s => s.groupId === g.id));
                 return `<div class="group-block">
                     <div class="group-block-head"><strong>${escapeHtml(g.name)}</strong></div>
-                    ${gStudents.length ? gStudents.map(s => renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs)).join('') : '<p class="empty-hint">此組別尚無學生</p>'}
+                    ${gStudents.length ? gStudents.map(s => renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet)).join('') : '<p class="empty-hint">此組別尚無學生</p>'}
                 </div>`;
             }).join('') || '<p class="empty-hint">尚未新增組別</p>';
         } else {
             const students = sortBySeat(st.students);
-            dailyBox.innerHTML = students.map(s => renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs)).join('') || '<p class="empty-hint">尚未新增學生</p>';
+            dailyBox.innerHTML = students.map(s => renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet)).join('') || '<p class="empty-hint">尚未新增學生</p>';
         }
 
         dailyBox.querySelectorAll('[data-daily-status-toggle]').forEach(btn => {
@@ -167,6 +177,7 @@ export function renderContactTab(records, gradingRecords, settings, isAdmin = fa
                 const curStatus = deriveRecordStatus(cur, '未繳');
                 const curSign = deriveRecordSign(cur, '未簽名');
                 const nv = (curStatus === '已繳') ? '未繳' : '已繳';
+                const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nv, curRec: cur, prevDayLeaveSet });
                 const payload = {
                     groupId: grp ? grp.id : '',
                     groupName: grp ? grp.name : '',
@@ -177,7 +188,8 @@ export function renderContactTab(records, gradingRecords, settings, isAdmin = fa
                     assignmentId: dailyAsg.id,
                     assignmentName: dailyAsg.name,
                     status: nv,
-                    signStatus: curSign
+                    signStatus: curSign,
+                    ...leavePatch
                 };
                 let r = recs.find(x => x.studentId === sid && x.assignmentId === dailyAsg.id);
                 if (r) Object.assign(r, payload); else recs.push(payload);

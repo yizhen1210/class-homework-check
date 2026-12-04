@@ -1120,6 +1120,8 @@
             };
             if (item.remark !== undefined) clean.remark = item.remark || '';
             if (item.isLeave !== undefined) clean.isLeave = Boolean(item.isLeave);
+            if (item.leaveType !== undefined) clean.leaveType = item.leaveType || '';
+            if (item.leaveOverride !== undefined) clean.leaveOverride = Boolean(item.leaveOverride);
             if (item.isMakeup !== undefined) clean.isMakeup = Boolean(item.isMakeup);
             const ref = doc(coll, recordDocId(item.studentId, item.assignmentId));
             return setDoc(ref, clean, { merge: true }).catch(e=>{ console.warn(e); window.showAlert('操作失敗，請檢查網路後重試'); });
@@ -1172,6 +1174,7 @@
         }
 
         const LEAVE_SEGMENT_RE = /(?:請假|病假|事假|公假|喪假)/;
+        const PREV_DAY_LEAVE_RE = /前日請假/;
         const MAKEUP_SUBMIT_SEGMENT_RE = /(?:已補繳|已補交|補繳|補交|狀態改已繳)/;
         const MAKEUP_SIGN_SEGMENT_RE = /(?:已補簽|補簽)/;
         const POINT_SEGMENT_RE = /(?:已加點|加過點數|加點|\+\d+點)/;
@@ -1243,10 +1246,39 @@
             return splitRemarkSegments(existingRemark).filter(s => !MAKEUP_SIGN_SEGMENT_RE.test(s)).join(' / ');
         }
 
-        function toggleLeaveRemark(existingRemark, shouldBeLeave) {
+        function toggleLeaveRemark(existingRemark, shouldBeLeave, leaveLabel = '請假') {
             const segs = splitRemarkSegments(existingRemark).filter(s => !LEAVE_SEGMENT_RE.test(s));
-            if (shouldBeLeave) segs.unshift('請假');
+            if (shouldBeLeave) segs.unshift(leaveLabel || '請假');
             return segs.join(' / ');
+        }
+
+        function isDirectLeaveObj(obj) {
+            if (!obj || typeof obj !== 'object') return false;
+            if (obj.leaveType === 'today') return true;
+            const remark = obj.remark || '';
+            const hasDirectSeg = splitRemarkSegments(remark).some(seg => LEAVE_SEGMENT_RE.test(seg) && !PREV_DAY_LEAVE_RE.test(seg));
+            if (hasDirectSeg) return true;
+            if (obj.isLeave && obj.leaveType !== 'prevDay' && !PREV_DAY_LEAVE_RE.test(remark)) return true;
+            return false;
+        }
+
+        function isPrevDayLeaveObj(obj) {
+            if (!obj || typeof obj !== 'object') return false;
+            if (obj.leaveType === 'prevDay') return true;
+            return obj.leaveType !== 'today' && PREV_DAY_LEAVE_RE.test(obj.remark || '');
+        }
+
+        function isDirectLeaveRecord(liveRecord, archiveRecord) {
+            const lObj = (liveRecord && typeof liveRecord === 'object') ? liveRecord : null;
+            const aObj = (archiveRecord && typeof archiveRecord === 'object') ? archiveRecord : null;
+            return isDirectLeaveObj(lObj) || isDirectLeaveObj(aObj);
+        }
+
+        function isPrevDayLeaveRecord(liveRecord, archiveRecord) {
+            if (isDirectLeaveRecord(liveRecord, archiveRecord)) return false;
+            const lObj = (liveRecord && typeof liveRecord === 'object') ? liveRecord : null;
+            const aObj = (archiveRecord && typeof archiveRecord === 'object') ? archiveRecord : null;
+            return isPrevDayLeaveObj(lObj) || isPrevDayLeaveObj(aObj);
         }
 
         function isRecordLeave(liveRecord, archiveRecord) {
@@ -1312,10 +1344,13 @@
             return records.map(r => {
                 const remark = r.remark ? splitRemarkSegments(r.remark).join(' / ') : '';
                 const isLeave = (typeof r.isLeave === 'boolean') ? (r.isLeave || LEAVE_SEGMENT_RE.test(remark)) : LEAVE_SEGMENT_RE.test(remark);
+                const leaveType = (r.leaveType === 'prevDay' || (isLeave && PREV_DAY_LEAVE_RE.test(remark) && r.leaveType !== 'today'))
+                    ? 'prevDay'
+                    : (isLeave ? 'today' : '');
                 const isMakeup = (r.status === '已繳')
                     ? ((typeof r.isMakeup === 'boolean') ? (r.isMakeup || MAKEUP_SUBMIT_SEGMENT_RE.test(remark)) : MAKEUP_SUBMIT_SEGMENT_RE.test(remark))
                     : false;
-                return {
+                const out = {
                     groupId: r.groupId || '',
                     groupName: r.groupName || '',
                     studentId: r.studentId || '',
@@ -1332,9 +1367,184 @@
                     pointsGiven: Boolean(r.pointsGiven),
                     pulledOut: Boolean(r.pulledOut),
                     isLeave: Boolean(isLeave),
+                    leaveType,
                     isMakeup: Boolean(isMakeup)
                 };
+                if (typeof r.leaveOverride === 'boolean') out.leaveOverride = r.leaveOverride;
+                return out;
             });
+        }
+
+        function shiftISODate(isoDate, deltaDays) {
+            const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (!m) return '';
+            const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+
+        function getPreviousCalendarDay(isoDate) {
+            return shiftISODate(isoDate, -1);
+        }
+
+        function getPreviousSchoolDay(isoDate, st = {}) {
+            if (!isoDate) return '';
+            for (let step = 1; step <= 14; step++) {
+                const cand = shiftISODate(isoDate, -step);
+                if (cand && isSchoolDay(cand, st || {})) return cand;
+            }
+            return shiftISODate(isoDate, -1);
+        }
+
+        function getPreviousDayLeaveStudentIds({
+            targetIsoDate = todayISODate(),
+            settings = {},
+            records = [],
+            archiveDocsList = null,
+            archiveDocsMap = {}
+        } = {}) {
+            const prevSchoolIso = getPreviousSchoolDay(targetIsoDate, settings || {});
+            const prevCalIso = getPreviousCalendarDay(targetIsoDate);
+            if (!prevSchoolIso && !prevCalIso) return [];
+
+            const matchesPrevDate = iso => !!iso && (iso === prevSchoolIso || iso === prevCalIso);
+            const students = (settings && settings.students) || [];
+            const byId = new Set(students.map(s => s && s.id).filter(Boolean));
+            const nameToId = new Map();
+            students.forEach(s => {
+                if (s && s.id && s.name) nameToId.set(String(s.name).trim(), s.id);
+            });
+            const resolveSid = rec => {
+                if (!rec) return '';
+                if (rec.studentId && (byId.has(rec.studentId) || !students.length)) return rec.studentId;
+                const nm = rec.studentName ? String(rec.studentName).trim() : '';
+                return (nm && nameToId.get(nm)) || rec.studentId || '';
+            };
+
+            const result = new Set();
+            const docs = [];
+            if (Array.isArray(archiveDocsList) && archiveDocsList.length) {
+                docs.push(...archiveDocsList);
+            } else if (archiveDocsMap && typeof archiveDocsMap === 'object') {
+                const seenDocs = new Set();
+                Object.values(archiveDocsMap).forEach(d => {
+                    if (d && typeof d === 'object' && !seenDocs.has(d)) {
+                        seenDocs.add(d);
+                        docs.push(d);
+                    }
+                });
+            }
+
+            docs.forEach(d => {
+                if (!d || typeof d !== 'object') return;
+                const docIso = resolveAssignmentISODate({ dateLabel: d.dateLabel, timestamp: d.timestamp }, '');
+                if (!matchesPrevDate(docIso)) return;
+                (d.records || []).forEach(r => {
+                    if (!isDirectLeaveRecord(null, r)) return;
+                    const sid = resolveSid(r);
+                    if (sid) result.add(sid);
+                });
+            });
+
+            (records || []).forEach(r => {
+                if (!r || !r.assignmentId) return;
+                const m = String(r.assignmentId).match(/^daily-(?:.+-)?(\d{4})-(\d{2})-(\d{2})/);
+                if (!m) return;
+                const recIso = `${m[1]}-${m[2]}-${m[3]}`;
+                if (!matchesPrevDate(recIso)) return;
+                if (!isDirectLeaveRecord(r, null)) return;
+                const sid = resolveSid(r);
+                if (sid) result.add(sid);
+            });
+
+            return Array.from(result);
+        }
+
+        function getEffectivePrevDayLeaveSet({
+            targetIsoDate = todayISODate(),
+            settings = {},
+            records = [],
+            archiveDocsList = null,
+            archiveDocsMap = {}
+        } = {}) {
+            const autoIds = getPreviousDayLeaveStudentIds({
+                targetIsoDate,
+                settings,
+                records,
+                archiveDocsList,
+                archiveDocsMap
+            });
+            const autoSet = new Set(autoIds);
+            const effectiveSet = new Set(autoIds);
+            const cfg = settings && settings.prevDayLeave;
+            if (cfg && cfg.date === targetIsoDate) {
+                (cfg.added || []).forEach(id => { if (id) effectiveSet.add(id); });
+                (cfg.removed || []).forEach(id => { if (id) effectiveSet.delete(id); });
+            }
+            return { effectiveSet, autoSet };
+        }
+
+        function resolveSnapshotLeaveFields({
+            studentId = '',
+            effStatus = '未繳',
+            liveRec = null,
+            prevDayLeaveSet = null
+        } = {}) {
+            const curRemark = liveRec ? (liveRec.remark || '') : '';
+            if (isDirectLeaveRecord(liveRec, null)) {
+                const hasDirectSeg = splitRemarkSegments(curRemark).some(seg => LEAVE_SEGMENT_RE.test(seg) && !PREV_DAY_LEAVE_RE.test(seg));
+                return {
+                    isLeave: true,
+                    leaveType: 'today',
+                    remark: hasDirectSeg ? curRemark : toggleLeaveRemark(curRemark, true, '請假')
+                };
+            }
+            const explicitOff = !!(liveRec && liveRec.leaveOverride === false);
+            const hasPrevLeave = !explicitOff && (isPrevDayLeaveRecord(liveRec, null) || !!(prevDayLeaveSet && prevDayLeaveSet.has(studentId)));
+            if (hasPrevLeave && effStatus !== '已繳') {
+                return {
+                    isLeave: true,
+                    leaveType: 'prevDay',
+                    remark: toggleLeaveRemark(curRemark, true, '前日請假')
+                };
+            }
+            return {
+                isLeave: false,
+                leaveType: '',
+                remark: isPrevDayLeaveRecord(liveRec, null) ? toggleLeaveRemark(curRemark, false) : curRemark
+            };
+        }
+
+        function getTodayLeaveTagLabel({ studentId = '', status = '未繳', rec = null, prevDayLeaveSet = null } = {}) {
+            if (isDirectLeaveRecord(rec, null)) return '請假';
+            const explicitOff = !!(rec && rec.leaveOverride === false);
+            if (!explicitOff && status !== '已繳' && (isPrevDayLeaveRecord(rec, null) || (prevDayLeaveSet && prevDayLeaveSet.has(studentId)))) {
+                return '前日請假';
+            }
+            return '';
+        }
+
+        function resolveLiveStatusLeavePatch({ studentId = '', nextStatus = '未繳', curRec = null, prevDayLeaveSet = null } = {}) {
+            if (isDirectLeaveRecord(curRec, null)) return {};
+            const curRemark = curRec ? (curRec.remark || '') : '';
+            const explicitOff = !!(curRec && curRec.leaveOverride === false);
+            if (nextStatus === '已繳') {
+                if (isPrevDayLeaveRecord(curRec, null)) {
+                    return {
+                        isLeave: false,
+                        leaveType: '',
+                        remark: toggleLeaveRemark(curRemark, false)
+                    };
+                }
+                return {};
+            }
+            if (!explicitOff && (isPrevDayLeaveRecord(curRec, null) || (prevDayLeaveSet && prevDayLeaveSet.has(studentId)))) {
+                return {
+                    isLeave: true,
+                    leaveType: 'prevDay',
+                    remark: toggleLeaveRemark(curRemark, true, '前日請假')
+                };
+            }
+            return {};
         }
 
         function extractDateFromText(text, refYear, allowShort = true) {
@@ -2048,14 +2258,44 @@
                 return a.subjectName.localeCompare(b.subjectName, 'zh-Hant');
             };
 
-            const allEntries = collectUnifiedAssignmentEntries({
+            const unifiedEntries = collectUnifiedAssignmentEntries({
                 settings,
                 records,
                 gradingRecords,
                 archiveDocsList,
                 archiveDocsMap,
                 extraPastAssignments
-            }).filter(entry => {
+            });
+
+            const directLeaveByDate = new Map();
+            unifiedEntries.forEach(uEntry => {
+                if (!uEntry || !uEntry.isoDate) return;
+                const uid = uEntry.assignmentId;
+                const uArchDoc = uEntry.archiveDoc;
+                const uArchLen = uArchDoc && Array.isArray(uArchDoc.assignments) ? uArchDoc.assignments.length : 0;
+                students.forEach(stu => {
+                    const stuNameTrim = String(stu.name || '').trim();
+                    const matchS = r => r && (r.studentId === stu.id || (r.studentName && String(r.studentName).trim() === stuNameTrim));
+                    const uArchRec = uArchDoc && (uArchDoc.records || []).find(r => matchS(r) && (r.assignmentId === uid || uArchLen <= 1));
+                    const uLiveRec = uEntry.useLive ? (records || []).find(r => r && r.assignmentId === uid && matchS(r)) : null;
+                    if (isDirectLeaveRecord(uLiveRec, uArchRec)) {
+                        if (!directLeaveByDate.has(uEntry.isoDate)) directLeaveByDate.set(uEntry.isoDate, new Set());
+                        directLeaveByDate.get(uEntry.isoDate).add(stu.id);
+                    }
+                });
+            });
+
+            const activePrevDayLeaveSet = includeActive
+                ? getEffectivePrevDayLeaveSet({
+                    targetIsoDate: todayISODate(),
+                    settings,
+                    records,
+                    archiveDocsList,
+                    archiveDocsMap
+                }).effectiveSet
+                : null;
+
+            const allEntries = unifiedEntries.filter(entry => {
                 if (entry.isActive && !includeActive) return false;
                 if (!includeContactBook && entry.name === '聯絡簿每日任務') return false;
                 if (startDate && entry.isoDate && entry.isoDate < startDate) return false;
@@ -2101,8 +2341,26 @@
                     const effStatus = deriveRecordStatus(liveRec, archRec);
                     const effSign = deriveRecordSign(liveRec, archRec);
                     const effRemark = deriveRecordRemark(liveRec, archRec);
-                    const leave = isRecordLeave(liveRec, archRec);
                     const makeup = isRecordMakeup(liveRec, archRec, effStatus);
+
+                    const explicitLeaveOff = !!((liveRec && liveRec.leaveOverride === false) || (archRec && archRec.leaveOverride === false));
+                    const prevCfg = settings && settings.prevDayLeave;
+                    const manuallyRemovedActivePrev = !!(entry.isActive && prevCfg && prevCfg.date === entry.isoDate && Array.isArray(prevCfg.removed) && prevCfg.removed.includes(s.id));
+                    let wasDirectLeavePrevDay = false;
+                    if (entry.isoDate && !explicitLeaveOff && !manuallyRemovedActivePrev) {
+                        const prevSchoolIso = getPreviousSchoolDay(entry.isoDate, settings || {});
+                        const prevCalIso = getPreviousCalendarDay(entry.isoDate);
+                        wasDirectLeavePrevDay = !!(
+                            (prevSchoolIso && directLeaveByDate.get(prevSchoolIso)?.has(s.id)) ||
+                            (prevCalIso && directLeaveByDate.get(prevCalIso)?.has(s.id)) ||
+                            (entry.isActive && activePrevDayLeaveSet && activePrevDayLeaveSet.has(s.id))
+                        );
+                    }
+                    const inferredPrevDayLeave = !!(wasDirectLeavePrevDay && !explicitLeaveOff && !manuallyRemovedActivePrev && (effStatus !== '已繳' || makeup));
+                    const leave = isRecordLeave(liveRec, archRec) || inferredPrevDayLeave;
+                    const displayRemark = (inferredPrevDayLeave && !LEAVE_SEGMENT_RE.test(effRemark))
+                        ? toggleLeaveRemark(effRemark, true, '前日請假')
+                        : effRemark;
 
                     const isContact = entry.name === '聯絡簿每日任務' || entry.name.includes('聯絡簿') || entry.subjectName === '聯絡簿';
                     const requiresSign = !!(entry.needsSign || entry.signOnly || isContact);
@@ -2125,7 +2383,7 @@
                         displayName,
                         status: effStatus,
                         signStatus: effSign,
-                        remark: effRemark,
+                        remark: displayRemark,
                         isLeave: leave,
                         isMakeup: makeup
                     };
@@ -2547,6 +2805,11 @@
                                 const data = d.data();
                                 const row = wrap.querySelector(`.student-row[data-student="${data.studentId}"]`);
                                 if(!row) return;
+                                row.dataset.hasRec = '1';
+                                row.dataset.isLeave = data.isLeave ? '1' : '0';
+                                row.dataset.leaveType = data.leaveType || '';
+                                row.dataset.remark = data.remark || '';
+                                if (typeof data.leaveOverride === 'boolean') row.dataset.leaveOverride = data.leaveOverride ? '1' : '0';
                                 if(data.status) setRowStatus(row, data.status);
                                 if((curAsg.needsSign || curAsg.signOnly) && data.signStatus) setRowSign(row, data.signStatus);
                             });
@@ -2577,14 +2840,33 @@
                     $('fSubmit').disabled = true;
                     const groupName = gSel.options[gSel.selectedIndex].text;
                     const curAsg = st.assignments.find(a => a.id === aSel.value);
-                    const items = rows.map(row => ({
-                        groupId: gSel.value, groupName,
-                        studentId: row.dataset.student, studentName: row.dataset.name,
-                        subjectId: subSel.value, subjectName: subSel.options[subSel.selectedIndex].text,
-                        assignmentId: aSel.value, assignmentName: curAsg ? curAsg.name : '',
-                        status: row.dataset.status,
-                        ...((curAsg && (curAsg.needsSign || curAsg.signOnly)) ? { signStatus: row.dataset.signStatus } : {})
-                    }));
+                    const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                        targetIsoDate: todayISODate(),
+                        settings: st,
+                        records: recs || [],
+                        archiveDocsList: window.__archiveDocsList || null,
+                        archiveDocsMap: window.__archiveDocsMap || {}
+                    });
+                    const items = rows.map(row => {
+                        const sid = row.dataset.student;
+                        const nextSt = row.dataset.status;
+                        const curRec = (recs || []).find(r => r.studentId === sid && r.assignmentId === aSel.value) || (row.dataset.hasRec ? {
+                            isLeave: row.dataset.isLeave === '1',
+                            leaveType: row.dataset.leaveType || '',
+                            remark: row.dataset.remark || '',
+                            ...(row.dataset.leaveOverride !== undefined ? { leaveOverride: row.dataset.leaveOverride === '1' } : {})
+                        } : null);
+                        const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nextSt, curRec, prevDayLeaveSet });
+                        return {
+                            groupId: gSel.value, groupName,
+                            studentId: sid, studentName: row.dataset.name,
+                            subjectId: subSel.value, subjectName: subSel.options[subSel.selectedIndex].text,
+                            assignmentId: aSel.value, assignmentName: curAsg ? curAsg.name : '',
+                            status: nextSt,
+                            ...((curAsg && (curAsg.needsSign || curAsg.signOnly)) ? { signStatus: row.dataset.signStatus } : {}),
+                            ...leavePatch
+                        };
+                    });
                     await submitGroupRecords(items);
                     $('fSubmit').disabled = false;
                     $('fMsg').textContent = `已送出「${groupName}」共 ${items.length} 位學生的登記`;
@@ -2718,16 +3000,29 @@
                 const aid = b.getAttribute('data-mark-all');
                 const a = assignments.find(x=>x.id===aid);
                 const subj = a ? st.subjects.find(s=>s.id===a.subjectId) : null;
+                const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: todayISODate(),
+                    settings: st,
+                    records: recs,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
+                });
                 const items = students.filter(s => !isPulledOut(s, subj?subj.name:'')).map(s => {
                     const grp = st.groups.find(g=>g.id===s.groupId);
-                    return {
+                    const curRec = recs.find(r => r.studentId === s.id && r.assignmentId === aid);
+                    const leavePatch = resolveLiveStatusLeavePatch({ studentId: s.id, nextStatus: '已繳', curRec, prevDayLeaveSet });
+                    const payload = {
                         groupId: grp?grp.id:'', groupName: grp?grp.name:'',
                         studentId: s.id, studentName: s.name,
                         subjectId: a?a.subjectId||'':'', subjectName: subj?subj.name:'',
                         assignmentId: aid, assignmentName: a?a.name:'',
-                        status: '已繳'
+                        status: '已繳',
+                        ...leavePatch
                     };
+                    if (curRec) Object.assign(curRec, payload);
+                    return payload;
                 });
+                renderRecordsTab(recs, st);
                 await submitGroupRecords(items);
             });
             $('assignmentMgmtList').querySelectorAll('[data-del-assignment2]').forEach(b => b.onclick = async () => {
@@ -2767,6 +3062,13 @@
                 if(m && m[2]) return `${m[1]}<br>${m[2]}`;
                 return name;
             }
+            const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                targetIsoDate: todayISODate(),
+                settings: st,
+                records: recs,
+                archiveDocsList: window.__archiveDocsList || null,
+                archiveDocsMap: window.__archiveDocsMap || {}
+            });
             const thead = $('matrixThead');
             thead.innerHTML = '<tr><th>學生</th>' + assignments.map(a=>`<th>${formatAssignmentLabel(a.name)}${a.signOnly ? `<br><span class="sign-tag" style="background:#b8860c;color:#fff">${compactCols ? '簽' : '只要簽名'}</span>` : (a.needsSign ? `<br><span class="sign-tag">${compactCols ? '簽' : '需簽名'}</span>` : '')}</th>`).join('') + '</tr>';
             const tbody = $('matrixTbody');
@@ -2776,13 +3078,13 @@
                         return `<td><span class="cell-pulled-out">抽離</span></td>`;
                     }
                     const recObj = recs.find(r=>r.studentId===s.id && r.assignmentId===a.id);
-                    const hasLeave = isRecordLeave(recObj, null);
-                    const leaveBadge = hasLeave ? `<span class="leave-tag">請假</span>` : '';
                     const v = statusOf(s.id, a.id);
+                    const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: v, rec: recObj, prevDayLeaveSet });
+                    const leaveBadge = leaveTagLabel ? `<span class="leave-tag">${escapeHtml(leaveTagLabel)}</span>` : '';
                     const statusBtn = `<button type="button" class="cell-status-btn ${badgeClass(v)}" data-student="${s.id}" data-assignment="${a.id}">${v}</button>`;
                     const isExamOrTest = a.name.includes('卷') || a.name.includes('考') || a.name.includes('聽') || a.name.includes('測驗');
                     const showSign = (a.needsSign || a.signOnly) && (a.signOnly || isExamOrTest || v === '已繳');
-                    if(!a.needsSign && !a.signOnly) return `<td>${ hasLeave ? `<div class="cell-stack">${statusBtn}${leaveBadge}</div>` : statusBtn }</td>`;
+                    if(!a.needsSign && !a.signOnly) return `<td>${ leaveBadge ? `<div class="cell-stack">${statusBtn}${leaveBadge}</div>` : statusBtn }</td>`;
                     
                     const sv = signOf(s.id, a.id);
                     const svDisplay = sv === '未簽名' ? '未簽' : sv;
@@ -2803,13 +3105,15 @@
                 const cur = recs.find(r=>r.studentId===sid && r.assignmentId===aid);
                 const curSign = deriveRecordSign(cur, '未簽名');
                 const nv = nextStatus(btn.textContent.trim());
+                const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nv, curRec: cur, prevDayLeaveSet });
                 const payload = {
                     groupId: grp?grp.id:'', groupName: grp?grp.name:'',
                     studentId: sid, studentName: stu?stu.name:'',
                     subjectId: a?a.subjectId||'':'', subjectName: subj?subj.name:'',
                     assignmentId: aid, assignmentName: a?a.name:'',
                     status: nv,
-                    signStatus: curSign
+                    signStatus: curSign,
+                    ...leavePatch
                 };
                 let rec = recs.find(r=>r.studentId===sid && r.assignmentId===aid);
                 if(rec) Object.assign(rec, payload); else recs.push(payload);
@@ -2842,7 +3146,7 @@
         }
 
         let contactViewMode = 'seat';
-        function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs){
+        function renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet = null){
             if(isPulledOut(s, dSubj?dSubj.name:'')) return `<div class="daily-row no-sign">
                 <span class="student-name">${s.name}</span>
                 <span class="row-slot-pill"><span class="pulled-out-pill">抽離</span></span>
@@ -2852,9 +3156,9 @@
                 <span class="row-slot-icon"></span>
             </div>`;
             const rec = recs.find(r=>r.studentId===s.id && r.assignmentId===dailyAsg.id);
-            const hasLeave = isRecordLeave(rec, null);
-            const leaveBadge = hasLeave ? `<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">請假</span>` : '';
             const dStatus = deriveRecordStatus(rec, '未繳');
+            const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: dStatus, rec, prevDayLeaveSet });
+            const leaveBadge = leaveTagLabel ? `<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">${escapeHtml(leaveTagLabel)}</span>` : '';
             const dSign = deriveRecordSign(rec, '未簽名');
             const dSignDisplay = dSign === '未簽名' ? '未簽' : dSign;
             const g = gradingRecs.find(x=>x.studentId===s.id && x.assignmentId===dailyAsg.id);
@@ -2927,17 +3231,24 @@
                 dailyBox.innerHTML = '<p class="empty-hint">目前沒有「聯絡簿每日任務」這項作業</p>';
             } else {
                 const dSubj = st.subjects.find(x=>x.id===dailyAsg.subjectId);
+                const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: todayISODate(),
+                    settings: st,
+                    records: recs,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
+                });
                 if(contactViewMode === 'group'){
                     dailyBox.innerHTML = st.groups.map(g => {
                         const gStudents = sortBySeat(st.students.filter(s=>s.groupId===g.id));
                         return `<div class="group-block">
                             <div class="group-block-head"><strong>${g.name}</strong></div>
-                            ${gStudents.length ? gStudents.map(s=>renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs)).join('') : '<p class="empty-hint">此組別尚無學生</p>'}
+                            ${gStudents.length ? gStudents.map(s=>renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet)).join('') : '<p class="empty-hint">此組別尚無學生</p>'}
                         </div>`;
                     }).join('') || '<p class="empty-hint">尚未新增組別</p>';
                 } else {
                     const students = sortBySeat(st.students);
-                    dailyBox.innerHTML = students.map(s=>renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs)).join('') || '<p class="empty-hint">尚未新增學生</p>';
+                    dailyBox.innerHTML = students.map(s=>renderContactRow(s, dailyAsg, dSubj, recs, gradingRecs, prevDayLeaveSet)).join('') || '<p class="empty-hint">尚未新增學生</p>';
                 }
 
                 dailyBox.querySelectorAll('[data-daily-status-toggle]').forEach(btn => btn.onclick = async () => {
@@ -2949,13 +3260,15 @@
                     const curStatus = deriveRecordStatus(cur, '未繳');
                     const curSign = deriveRecordSign(cur, '未簽名');
                     const nv = (curStatus === '已繳') ? '未繳' : '已繳';
+                    const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nv, curRec: cur, prevDayLeaveSet });
                     const payload = {
                         groupId: grp?grp.id:'', groupName: grp?grp.name:'',
                         studentId: sid, studentName: stu?stu.name:'',
                         subjectId: dailyAsg.subjectId||'', subjectName: dSubj?dSubj.name:'',
                         assignmentId: dailyAsg.id, assignmentName: dailyAsg.name,
                         status: nv,
-                        signStatus: curSign
+                        signStatus: curSign,
+                        ...leavePatch
                     };
                     let r = recs.find(x=>x.studentId===sid && x.assignmentId===dailyAsg.id);
                     if(r) Object.assign(r, payload); else recs.push(payload);
@@ -3475,6 +3788,8 @@
                             signStatus: curSignStatus,
                             remark: remarkText,
                             isLeave: nextLeave,
+                            leaveType: nextLeave ? 'today' : '',
+                            leaveOverride: nextLeave,
                             isMakeup: curMakeup
                         };
                         let r = records.find(rx=>rx.studentId===sid && (rx.assignmentId===aid || rx.assignmentId===rawSel));
@@ -3488,6 +3803,8 @@
                                     signStatus: curSignStatus,
                                     remark: remarkText,
                                     isLeave: nextLeave,
+                                    leaveType: nextLeave ? 'today' : '',
+                                    leaveOverride: nextLeave,
                                     isMakeup: curMakeup
                                 });
                             } else {
@@ -3848,6 +4165,13 @@
             thead.innerHTML = '<tr><th>學生</th>' + assignments.map(a=>`<th>${a.name}</th>`).join('') + '</tr>';
             const tbody = $('gradeTbody');
 
+            const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                targetIsoDate: todayISODate(),
+                settings: st,
+                records: recs,
+                archiveDocsList: window.__archiveDocsList || null,
+                archiveDocsMap: window.__archiveDocsMap || {}
+            });
             const renderGradingRowsContent = () => {
                 const getRowHtml = (s, isGroupMode) => {
                     const cellStyle = isGroupMode ? ' style="text-align: center; min-width: 82px; vertical-align: top;"' : '';
@@ -3856,10 +4180,11 @@
                     const cells = assignments.map(a => {
                         if(isPulledOut(s, subjNameOf(a))) return `<td${cellStyle}><span class="cell-pulled-out">抽離</span></td>`;
                         const isExempt = isGradingMissingExempt(a.name);
-                        const isSubmitted = statusOf(s.id, a.id) === '已繳';
+                        const effStatus = statusOf(s.id, a.id);
+                        const isSubmitted = effStatus === '已繳';
                         const rec = recs.find(x => x.studentId === s.id && x.assignmentId === a.id);
-                        const isLeave = isRecordLeave(rec, null);
-                        const leaveTag = isLeave ? '<span class="leave-tag">請假</span>' : '';
+                        const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: effStatus, rec, prevDayLeaveSet });
+                        const leaveTag = leaveTagLabel ? `<span class="leave-tag">${escapeHtml(leaveTagLabel)}</span>` : '';
                         if(!isSubmitted && !isExempt){
                             return `<td${cellStyle}><div class="cell-stack" style="min-height:70px;justify-content:center;"><span class="grade-missing">缺交</span>${leaveTag}</div></td>`;
                         }
@@ -3880,8 +4205,16 @@
                         const correctedBtn = `<button type="button" class="corrected-btn ${gRecord&&gRecord.corrected?'active':''}" data-corrected-student="${s.id}" data-corrected-assignment="${a.id}" style="visibility:${showCorrected?'visible':'hidden'};pointer-events:${showCorrected?'auto':'none'}">${gRecord&&gRecord.corrected?'✓訂正':'訂正'}</button>`;
                         return `<td${cellStyle}><div class="cell-stack">${btns}<div class="corrected-slot">${correctedBtn}</div>${leaveTag}</div></td>`;
                     }).join('');
-                    const anyLeave = assignments.some(a => isRecordLeave(recs.find(x => x.studentId === s.id && x.assignmentId === a.id), null));
-                    const studentLeaveBadge = anyLeave ? '<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">請假</span>' : '';
+                    const hasDirectTodayLeave = assignments.some(a => isDirectLeaveRecord(recs.find(x => x.studentId === s.id && x.assignmentId === a.id), null));
+                    const hasPrevDayLeaveTag = assignments.some(a => getTodayLeaveTagLabel({
+                        studentId: s.id,
+                        status: statusOf(s.id, a.id),
+                        rec: recs.find(x => x.studentId === s.id && x.assignmentId === a.id),
+                        prevDayLeaveSet
+                    }) === '前日請假');
+                    const studentLeaveBadge = hasDirectTodayLeave
+                        ? '<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">請假</span>'
+                        : (hasPrevDayLeaveTag ? '<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">前日請假</span>' : '');
                     return `<tr><td${firstCellStyle}>${s.name}${studentLeaveBadge}</td>${cells}</tr>`;
                 };
 
@@ -4408,7 +4741,7 @@
                         const curStatus = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
                         const curSign = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
                         const curRemark = deriveRecordRemark(liveRec, archRec);
-                        const curLeave = isRecordLeave(liveRec, archRec);
+                        const curLeave = btn.classList.contains('active') || isRecordLeave(liveRec, archRec);
                         const curMakeup = isRecordMakeup(liveRec, archRec, curStatus);
 
                         const nextLeave = !curLeave;
@@ -4427,6 +4760,8 @@
                             signStatus: curSign,
                             remark: remarkText,
                             isLeave: nextLeave,
+                            leaveType: nextLeave ? 'today' : '',
+                            leaveOverride: nextLeave,
                             isMakeup: curMakeup
                         };
 
@@ -4444,6 +4779,8 @@
                                     signStatus: curSign,
                                     remark: remarkText,
                                     isLeave: nextLeave,
+                                    leaveType: nextLeave ? 'today' : '',
+                                    leaveOverride: nextLeave,
                                     isMakeup: curMakeup
                                 });
                             } else {
@@ -4748,10 +5085,18 @@
                 modal.id = 'todayLeaveModal';
                 modal.className = 'modal-overlay';
                 modal.innerHTML = `
-                    <div class="modal-content" style="width:min(580px, 92vw); max-width:580px; text-align:left; padding:26px 28px;">
-                        <p class="modal-title" style="text-align:center; margin-bottom:8px;">今日請假登記</p>
-                        <p id="todayLeaveSubtitle" style="margin:0 0 14px; font-size:0.88em; color:var(--muted); text-align:center; line-height:1.45;"></p>
-                        <div id="todayLeaveStudentsBox" style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center; max-height:50vh; overflow-y:auto; margin-bottom:20px; padding:12px; background:transparent; border-radius:14px; border:2.5px dashed var(--line);"></div>
+                    <div class="modal-content" style="width:min(620px, 94vw); max-width:620px; text-align:left; padding:24px 26px;">
+                        <p class="modal-title" style="text-align:center; margin-bottom:14px;">今日請假登記</p>
+                        <div style="margin-bottom:14px;">
+                            <div style="font-weight:bold; font-size:0.96em; color:var(--text); margin-bottom:4px; text-align:center;">當日請假（今日未到校）</div>
+                            <p id="todayLeaveSubtitle" style="margin:0 0 10px; font-size:0.86em; color:var(--muted); text-align:center; line-height:1.45;"></p>
+                            <div id="todayLeaveStudentsBox" style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center; max-height:28vh; overflow-y:auto; padding:12px; background:transparent; border-radius:14px; border:2.5px dashed var(--line);"></div>
+                        </div>
+                        <div style="margin-bottom:18px; padding-top:12px; border-top:1px solid var(--line);">
+                            <div style="font-weight:bold; font-size:0.96em; color:#5e4a1a; margin-bottom:4px; text-align:center;">前日請假（僅標記今日未繳作業）</div>
+                            <p id="prevDayLeaveSubtitle" style="margin:0 0 10px; font-size:0.85em; color:var(--muted); text-align:center; line-height:1.45;"></p>
+                            <div id="prevDayLeaveStudentsBox" style="display:flex; flex-wrap:wrap; gap:10px; justify-content:center; max-height:26vh; overflow-y:auto; padding:12px; background:#fbf7ee; border-radius:14px; border:2px dashed #d5c38d;"></div>
+                        </div>
                         <div class="modal-actions">
                             <button type="button" class="btn-ok" id="todayLeaveCloseBtn">完成</button>
                         </div>
@@ -4762,6 +5107,8 @@
 
             const subtitleEl = document.getElementById('todayLeaveSubtitle');
             const boxEl = document.getElementById('todayLeaveStudentsBox');
+            const prevSubtitleEl = document.getElementById('prevDayLeaveSubtitle');
+            const prevBoxEl = document.getElementById('prevDayLeaveStudentsBox');
             const closeBtn = document.getElementById('todayLeaveCloseBtn');
 
             const renderLeaveStudents = () => {
@@ -4771,85 +5118,208 @@
                 if (!activeAsgs.length) {
                     subtitleEl.textContent = '目前沒有今日作業或聯絡簿可標記請假';
                     boxEl.innerHTML = '<p class="empty-hint" style="padding:10px;">請先新增今日作業</p>';
-                    return;
-                }
-                subtitleEl.textContent = `點選學生即可一鍵切換「請假」（套用至目前 ${activeAsgs.length} 項今日作業與聯絡簿，期中期末將自動歸入「請假另外算」）：`;
-                if (!students.length) {
-                    boxEl.innerHTML = '<p class="empty-hint" style="padding:10px;">尚未新增學生</p>';
-                    return;
-                }
-
-                boxEl.innerHTML = students.map(s => {
-                    const applicableAsgs = activeAsgs.filter(a => {
-                        const subj = (st.subjects || []).find(x => x.id === a.subjectId);
-                        return !isPulledOut(s, subj ? subj.name : '', a.name);
-                    });
-                    const anyLeave = applicableAsgs.some(a => {
-                        const rec = records.find(r => r.studentId === s.id && r.assignmentId === a.id);
-                        return isRecordLeave(rec, null);
-                    });
-                    const sName = String(s.name || '').trim();
-                    const hasSeat = s.seat != null && s.seat !== '' && !sName.startsWith(String(s.seat));
-                    const label = hasSeat ? `${s.seat} ${sName}` : sName;
-                    return `<button type="button" class="leave-btn large ${anyLeave ? 'active' : ''}" data-today-leave-student="${escapeHtml(s.id)}">${anyLeave ? '✓ ' : ''}${escapeHtml(label)}</button>`;
-                }).join('');
-
-                boxEl.querySelectorAll('[data-today-leave-student]').forEach(btn => {
-                    btn.onclick = async () => {
-                        const sid = btn.getAttribute('data-today-leave-student');
-                        const stu = (st.students || []).find(x => x.id === sid);
-                        if (!stu) return;
-                        const grp = (st.groups || []).find(x => x.id === stu.groupId);
-                        const applicableAsgs = (st.assignments || []).filter(a => {
+                } else {
+                    subtitleEl.textContent = `點選今日請假的學生（套用至今日全部 ${activeAsgs.length} 項作業與聯絡簿，期中期末將歸入「請假另外算」）：`;
+                    boxEl.innerHTML = students.length ? students.map(s => {
+                        const applicableAsgs = activeAsgs.filter(a => {
                             const subj = (st.subjects || []).find(x => x.id === a.subjectId);
-                            return !isPulledOut(stu, subj ? subj.name : '', a.name);
+                            return !isPulledOut(s, subj ? subj.name : '', a.name);
                         });
-                        const currentlyLeave = applicableAsgs.some(a => {
-                            const rec = records.find(r => r.studentId === sid && r.assignmentId === a.id);
-                            return isRecordLeave(rec, null);
+                        const anyLeave = applicableAsgs.some(a => {
+                            const rec = records.find(r => r.studentId === s.id && r.assignmentId === a.id);
+                            return isDirectLeaveRecord(rec, null);
                         });
-                        const nextLeave = !currentlyLeave;
+                        const sName = String(s.name || '').trim();
+                        const hasSeat = s.seat != null && s.seat !== '' && !sName.startsWith(String(s.seat));
+                        const label = hasSeat ? `${s.seat} ${sName}` : sName;
+                        return `<button type="button" class="leave-btn large ${anyLeave ? 'active' : ''}" data-today-leave-student="${escapeHtml(s.id)}">${anyLeave ? '✓ ' : ''}${escapeHtml(label)}</button>`;
+                    }).join('') : '<p class="empty-hint" style="padding:10px;">尚未新增學生</p>';
 
-                        const updates = applicableAsgs.map(a => {
-                            const subj = (st.subjects || []).find(x => x.id === a.subjectId);
-                            const curRec = records.find(r => r.studentId === sid && r.assignmentId === a.id);
-                            const curStatus = curRec ? (curRec.status || '未繳') : '未繳';
-                            const curSign = curRec ? (curRec.signStatus || '未簽名') : '未簽名';
-                            const curRemark = curRec ? (curRec.remark || '') : '';
-                            const curMakeup = isRecordMakeup(curRec, null, curStatus);
-                            const remarkText = toggleLeaveRemark(curRemark, nextLeave);
-                            const payload = {
-                                groupId: grp ? grp.id : '',
-                                groupName: grp ? grp.name : '',
-                                studentId: sid,
-                                studentName: stu.name,
-                                subjectId: a.subjectId || '',
-                                subjectName: subj ? subj.name : '',
-                                assignmentId: a.id,
-                                assignmentName: a.name,
-                                status: curStatus,
-                                signStatus: curSign,
-                                remark: remarkText,
-                                isLeave: nextLeave,
-                                isMakeup: curMakeup
-                            };
-                            if (curRec) Object.assign(curRec, payload); else records.push(payload);
-                            return payload;
-                        });
+                    boxEl.querySelectorAll('[data-today-leave-student]').forEach(btn => {
+                        btn.onclick = async () => {
+                            const sid = btn.getAttribute('data-today-leave-student');
+                            const stu = (st.students || []).find(x => x.id === sid);
+                            if (!stu) return;
+                            const grp = (st.groups || []).find(x => x.id === stu.groupId);
+                            const applicableAsgs = (st.assignments || []).filter(a => {
+                                const subj = (st.subjects || []).find(x => x.id === a.subjectId);
+                                return !isPulledOut(stu, subj ? subj.name : '', a.name);
+                            });
+                            const currentlyLeave = applicableAsgs.some(a => {
+                                const rec = records.find(r => r.studentId === sid && r.assignmentId === a.id);
+                                return isDirectLeaveRecord(rec, null);
+                            });
+                            const nextLeave = !currentlyLeave;
 
-                        renderLeaveStudents();
-                        renderRecordsTab(records, settings);
-                        renderContactTab(records, gradingRecords, settings);
-                        renderGradingTab(gradingRecords, records, settings);
+                            const updates = applicableAsgs.map(a => {
+                                const subj = (st.subjects || []).find(x => x.id === a.subjectId);
+                                const curRec = records.find(r => r.studentId === sid && r.assignmentId === a.id);
+                                const curStatus = curRec ? (curRec.status || '未繳') : '未繳';
+                                const curSign = curRec ? (curRec.signStatus || '未簽名') : '未簽名';
+                                const curRemark = curRec ? (curRec.remark || '') : '';
+                                const curMakeup = isRecordMakeup(curRec, null, curStatus);
+                                const remarkText = toggleLeaveRemark(curRemark, nextLeave, '請假');
+                                const payload = {
+                                    groupId: grp ? grp.id : '',
+                                    groupName: grp ? grp.name : '',
+                                    studentId: sid,
+                                    studentName: stu.name,
+                                    subjectId: a.subjectId || '',
+                                    subjectName: subj ? subj.name : '',
+                                    assignmentId: a.id,
+                                    assignmentName: a.name,
+                                    status: curStatus,
+                                    signStatus: curSign,
+                                    remark: remarkText,
+                                    isLeave: nextLeave,
+                                    leaveType: nextLeave ? 'today' : '',
+                                    leaveOverride: nextLeave,
+                                    isMakeup: curMakeup
+                                };
+                                if (curRec) Object.assign(curRec, payload); else records.push(payload);
+                                return payload;
+                            });
 
-                        await Promise.all(updates.map(p => adminSetStatus(p)));
-                    };
+                            renderLeaveStudents();
+                            renderRecordsTab(records, settings);
+                            renderContactTab(records, gradingRecords, settings);
+                            renderGradingTab(gradingRecords, records, settings);
+
+                            await Promise.all(updates.map(p => adminSetStatus(p)));
+                        };
+                    });
+                }
+
+                const targetIso = todayISODate();
+                const { effectiveSet, autoSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: targetIso,
+                    settings: st,
+                    records,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
                 });
+                const prevSchoolIso = getPreviousSchoolDay(targetIso, st);
+                const prevDateHint = prevSchoolIso ? `（前一個上課日 ${prevSchoolIso.slice(5).replace('-', '/')}）` : '';
+                if (prevSubtitleEl) {
+                    prevSubtitleEl.textContent = `系統會自動偵測前日請假學生${prevDateHint}，也可手動點選（如前天半日請假）；僅對「未繳」作業標記為「前日請假」，已準時繳交者不受影響：`;
+                }
+                if (prevBoxEl) {
+                    prevBoxEl.innerHTML = students.length ? students.map(s => {
+                        const isPrev = effectiveSet.has(s.id);
+                        const isAuto = autoSet.has(s.id);
+                        const sName = String(s.name || '').trim();
+                        const hasSeat = s.seat != null && s.seat !== '' && !sName.startsWith(String(s.seat));
+                        const label = hasSeat ? `${s.seat} ${sName}` : sName;
+                        const autoHint = isAuto ? '（自動偵測前日請假）' : '';
+                        return `<button type="button" class="leave-btn large ${isPrev ? 'active' : ''}" data-prev-day-leave-student="${escapeHtml(s.id)}" title="${escapeHtml(autoHint || '點選切換前日請假')}">${isPrev ? '✓ ' : ''}${escapeHtml(label)}${isAuto && isPrev ? ' <span style="font-size:0.78em;opacity:0.85;">(自動)</span>' : ''}</button>`;
+                    }).join('') : '<p class="empty-hint" style="padding:10px;">尚未新增學生</p>';
+
+                    prevBoxEl.querySelectorAll('[data-prev-day-leave-student]').forEach(btn => {
+                        btn.onclick = async () => {
+                            const sid = btn.getAttribute('data-prev-day-leave-student');
+                            const stu = (st.students || []).find(x => x.id === sid);
+                            if (!stu) return;
+                            const grp = (st.groups || []).find(x => x.id === stu.groupId);
+                            const prevCfg = (st.prevDayLeave && st.prevDayLeave.date === targetIso)
+                                ? st.prevDayLeave
+                                : { date: targetIso, added: [], removed: [] };
+                            let added = Array.isArray(prevCfg.added) ? [...prevCfg.added] : [];
+                            let removed = Array.isArray(prevCfg.removed) ? [...prevCfg.removed] : [];
+                            const nextActive = !effectiveSet.has(sid);
+
+                            if (nextActive) {
+                                removed = removed.filter(id => id !== sid);
+                                if (!autoSet.has(sid) && !added.includes(sid)) added.push(sid);
+                            } else {
+                                added = added.filter(id => id !== sid);
+                                if (autoSet.has(sid) && !removed.includes(sid)) removed.push(sid);
+                            }
+                            st.prevDayLeave = { date: targetIso, added, removed };
+                            if (settings && settings !== st) settings.prevDayLeave = st.prevDayLeave;
+
+                            const applicableAsgs = (st.assignments || []).filter(a => {
+                                const subj = (st.subjects || []).find(x => x.id === a.subjectId);
+                                return !isPulledOut(stu, subj ? subj.name : '', a.name);
+                            });
+
+                            const recordUpdates = [];
+                            applicableAsgs.forEach(a => {
+                                const subj = (st.subjects || []).find(x => x.id === a.subjectId);
+                                const curRec = records.find(r => r.studentId === sid && r.assignmentId === a.id);
+                                const curStatus = curRec ? (curRec.status || '未繳') : '未繳';
+                                const curSign = curRec ? (curRec.signStatus || '未簽名') : '未簽名';
+                                const curRemark = curRec ? (curRec.remark || '') : '';
+                                const curMakeup = isRecordMakeup(curRec, null, curStatus);
+
+                                if (nextActive) {
+                                    if (curStatus === '已繳' || isDirectLeaveRecord(curRec, null)) return;
+                                    const remarkText = toggleLeaveRemark(curRemark, true, '前日請假');
+                                    const payload = {
+                                        groupId: grp ? grp.id : '',
+                                        groupName: grp ? grp.name : '',
+                                        studentId: sid,
+                                        studentName: stu.name,
+                                        subjectId: a.subjectId || '',
+                                        subjectName: subj ? subj.name : '',
+                                        assignmentId: a.id,
+                                        assignmentName: a.name,
+                                        status: curStatus,
+                                        signStatus: curSign,
+                                        remark: remarkText,
+                                        isLeave: true,
+                                        leaveType: 'prevDay',
+                                        leaveOverride: true,
+                                        isMakeup: curMakeup
+                                    };
+                                    if (curRec) Object.assign(curRec, payload); else records.push(payload);
+                                    recordUpdates.push(payload);
+                                } else {
+                                    if (!curRec || !isPrevDayLeaveRecord(curRec, null)) return;
+                                    const remarkText = toggleLeaveRemark(curRemark, false);
+                                    const payload = {
+                                        groupId: grp ? grp.id : '',
+                                        groupName: grp ? grp.name : '',
+                                        studentId: sid,
+                                        studentName: stu.name,
+                                        subjectId: a.subjectId || '',
+                                        subjectName: subj ? subj.name : '',
+                                        assignmentId: a.id,
+                                        assignmentName: a.name,
+                                        status: curStatus,
+                                        signStatus: curSign,
+                                        remark: remarkText,
+                                        isLeave: false,
+                                        leaveType: '',
+                                        leaveOverride: false,
+                                        isMakeup: curMakeup
+                                    };
+                                    Object.assign(curRec, payload);
+                                    recordUpdates.push(payload);
+                                }
+                            });
+
+                            renderLeaveStudents();
+                            renderRecordsTab(records, settings);
+                            renderContactTab(records, gradingRecords, settings);
+                            renderGradingTab(gradingRecords, records, settings);
+
+                            await Promise.all([
+                                saveSettings({ prevDayLeave: st.prevDayLeave }),
+                                ...recordUpdates.map(p => adminSetStatus(p))
+                            ]);
+                        };
+                    });
+                }
             };
 
             if (closeBtn) closeBtn.onclick = () => { modal.style.display = 'none'; };
-            renderLeaveStudents();
             modal.style.display = 'flex';
+            renderLeaveStudents();
+            if (!window.__archivesLoaded && typeof autoLoadArchives === 'function') {
+                autoLoadArchives().then(() => {
+                    if (modal.style.display === 'flex') renderLeaveStudents();
+                });
+            }
         }
 
         function loadEditor(st){
@@ -5197,18 +5667,28 @@
                 $('archiveConfirmBtn').disabled = true;
                 const archivableAssignments = st.assignments.filter(a => selectedIds.includes(a.id));
                 const students2 = sortBySeat(st.students);
+                const archiveIsoDate = resolveAssignmentISODate({ dateLabel }, '') || todayISODate();
+                const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: archiveIsoDate,
+                    settings: st,
+                    records,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
+                });
                 
-                // 收集快照（包含請假、補繳、備註）
+                // 收集快照（包含請假、前日請假、補繳、備註）
                 const snapshotRecords = students2.flatMap(s => archivableAssignments.map(a => {
                     const rec = records.find(r=>r.studentId===s.id && r.assignmentId===a.id);
                     const g = gradingRecords.find(x=>x.studentId===s.id && x.assignmentId===a.id);
                     const subj = st.subjects.find(x=>x.id===a.subjectId);
                     const effStatus = rec ? (rec.status || '未繳') : '未繳';
+                    const leaveFields = resolveSnapshotLeaveFields({ studentId: s.id, effStatus, liveRec: rec, prevDayLeaveSet });
                     const entry = {
                         studentId: s.id, studentName: s.name, assignmentId: a.id, assignmentName: a.name,
                         status: effStatus,
-                        remark: rec ? (rec.remark || '') : '',
-                        isLeave: isRecordLeave(rec, null),
+                        remark: leaveFields.remark,
+                        isLeave: leaveFields.isLeave,
+                        leaveType: leaveFields.leaveType,
                         isMakeup: isRecordMakeup(rec, null, effStatus),
                         correctness: g?g.correctness:'',
                         corrected: g?g.corrected:false,
@@ -5586,7 +6066,7 @@
                             const curMakeup = isRecordMakeup(liveRec, cur, curStatus);
                             const nextLeave = !curLeave;
                             const remarkText = toggleLeaveRemark(curRemark, nextLeave);
-                            const updatedRecords = sanitizeArchiveRecords(item.records.map((r,i2) => i2===idx ? { ...r, status: curStatus, signStatus: curSign, remark: remarkText, isLeave: nextLeave, isMakeup: curMakeup } : r));
+                            const updatedRecords = sanitizeArchiveRecords(item.records.map((r,i2) => i2===idx ? { ...r, status: curStatus, signStatus: curSign, remark: remarkText, isLeave: nextLeave, leaveType: nextLeave ? 'today' : '', leaveOverride: nextLeave, isMakeup: curMakeup } : r));
                             syncArchiveRecordsInMemory(item, updatedRecords);
 
                             const stu = st.students.find(x=>x.id===cur.studentId);
@@ -5602,6 +6082,8 @@
                                 signStatus: curSign,
                                 remark: remarkText,
                                 isLeave: nextLeave,
+                                leaveType: nextLeave ? 'today' : '',
+                                leaveOverride: nextLeave,
                                 isMakeup: curMakeup
                             };
                             if (!collides) {
@@ -5809,17 +6291,27 @@
                 const latestDailyAsg = st.assignments.find(a => a.name === '聯絡簿每日任務') || dailyAsg;
                 const dSubj = st.subjects.find(x=>x.id===latestDailyAsg.subjectId);
                 const students2 = sortBySeat(st.students);
+                const archiveIsoDate = resolveAssignmentISODate({ dateLabel: dateLabel || todayStr() }, '') || todayISODate();
+                const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: archiveIsoDate,
+                    settings: st,
+                    records,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
+                });
                 const snapshotRecords = students2.map(s => {
                     const rec = records.find(r=>r.studentId===s.id && r.assignmentId===latestDailyAsg.id);
                     const g = gradingRecords.find(x=>x.studentId===s.id && x.assignmentId===latestDailyAsg.id);
                     const effStatus = rec ? (rec.status || '未繳') : '未繳';
+                    const leaveFields = resolveSnapshotLeaveFields({ studentId: s.id, effStatus, liveRec: rec, prevDayLeaveSet });
                     return {
                         studentId: s.id, studentName: s.name,
                         assignmentId: latestDailyAsg.id, assignmentName: latestDailyAsg.name,
                         status: effStatus,
                         signStatus: rec ? (rec.signStatus || '未簽名') : '未簽名',
-                        remark: rec ? (rec.remark || '') : '',
-                        isLeave: isRecordLeave(rec, null),
+                        remark: leaveFields.remark,
+                        isLeave: leaveFields.isLeave,
+                        leaveType: leaveFields.leaveType,
                         isMakeup: isRecordMakeup(rec, null, effStatus),
                         correctness: g?g.correctness:'',
                         corrected: g?g.corrected:false,

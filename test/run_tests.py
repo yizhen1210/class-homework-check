@@ -759,6 +759,7 @@ def run_tests():
     students_text = (root / 'src' / 'ui' / 'studentsTab.js').read_text(encoding='utf-8')
     contact_text = (root / 'src' / 'ui' / 'contactTab.js').read_text(encoding='utf-8')
     styles_text = (root / 'src' / 'styles.css').read_text(encoding='utf-8')
+    fb_text = (root / 'src' / 'services' / 'firebase.js').read_text(encoding='utf-8')
 
     required_symbols = [
         'computeGlobalPopupLists',
@@ -933,6 +934,13 @@ def run_tests():
     t.assert_equal('openContactMissingModal(st, recs, gradingRecs)' in index_text, True, "index.html 點擊按鈕與刷新彈窗應直接傳入最新 st, recs, gradingRecs")
     t.assert_equal('hasAnySubmittedForAid' not in rules_text and 'hasAnySubmittedForAid' not in index_text, True, "computeArchivedContactMissingSummary 不應出現未定義變數 hasAnySubmittedForAid")
 
+    # 驗證前日請假自動偵測與未繳標記功能結構
+    for fn_name in ('isDirectLeaveRecord', 'isPrevDayLeaveRecord', 'getPreviousSchoolDay', 'getPreviousDayLeaveStudentIds', 'getEffectivePrevDayLeaveSet', 'resolveSnapshotLeaveFields', 'getTodayLeaveTagLabel', 'resolveLiveStatusLeavePatch'):
+        t.assert_equal(fn_name in rules_text and fn_name in index_text, True, f"rules.js 與 index.html 皆應實作 {fn_name}")
+    for dom_hook in ('prevDayLeaveStudentsBox', 'data-prev-day-leave-student'):
+        t.assert_equal(dom_hook in app_text and dom_hook in index_text, True, f"請假登記彈窗應包含前日請假介面元件 {dom_hook}")
+    t.assert_equal('leaveType' in fb_text and 'leaveOverride' in fb_text and 'leaveType' in index_text and 'leaveOverride' in index_text, True, "adminSetStatus 應支援儲存 leaveType 與 leaveOverride")
+
     # JavaScriptCore 實執行回歸測試（確保無 ReferenceError / 語法錯誤）
     jsc_bin = '/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc'
     if os.path.exists(jsc_bin):
@@ -1003,6 +1011,56 @@ const _shortDates = (_cmSummary.dateGroups || []).map(d => d.shortDate);
 const _hasNov7 = (_cmSummary.dateGroups || []).some(d => (d.shortDate || '').includes('11/7') || (d.dateLabel || '').includes('11/07'));
 const _compact1126Iso = resolveAssignmentISODate({ dateLabel: '1126', timestamp: new Date('2026-11-26T16:00:00').getTime() }, 'daily-聯絡簿每日任務-2026-11-05-old');
 const _uuidIso = resolveAssignmentISODate({ dateLabel: '', name: '聯絡簿每日任務' }, 'abc11-7def-4123-89ab-cdef01234567');
+
+// 前日請假 Fri -> Mon -> Tue 實執行測試
+const _plSem = { skipWeekends: true, holidays: [] };
+const _plSettings = {
+  className: '608',
+  students: [{ id: 'p1', seat: 1, name: '王小明' }, { id: 'p2', seat: 2, name: '李小華' }],
+  subjects: [{ id: 'm', name: '數學' }, { id: 'c', name: '國語' }],
+  semester: _plSem,
+  assignments: []
+};
+const _plArchives = [
+  {
+    _id: 'pl_tue',
+    timestamp: new Date('2026-12-08T16:00:00').getTime(),
+    dateLabel: '2026/12/08',
+    assignments: [{ id: 'a_tue', name: '國甲', subjectName: '國語' }],
+    records: [{ studentId: 'p1', assignmentId: 'a_tue', status: '未繳', remark: '', isLeave: false }]
+  },
+  {
+    _id: 'pl_mon',
+    timestamp: new Date('2026-12-07T16:00:00').getTime(),
+    dateLabel: '2026/12/07',
+    assignments: [
+      { id: 'a_m1', name: '國習', subjectName: '國語' },
+      { id: 'a_m2', name: '數作', subjectName: '數學' },
+      { id: 'a_m3', name: '國練', subjectName: '國語' }
+    ],
+    records: [
+      { studentId: 'p1', assignmentId: 'a_m1', status: '已繳', remark: '', isLeave: false },
+      { studentId: 'p1', assignmentId: 'a_m2', status: '未繳', remark: '', isLeave: false },
+      { studentId: 'p1', assignmentId: 'a_m3', status: '未繳', remark: '', isLeave: false, leaveOverride: false }
+    ]
+  },
+  {
+    _id: 'pl_fri',
+    timestamp: new Date('2026-12-04T16:00:00').getTime(),
+    dateLabel: '2026/12/04',
+    assignments: [{ id: 'a_fri', name: '數習', subjectName: '數學' }],
+    records: [{ studentId: 'p1', assignmentId: 'a_fri', status: '未繳', remark: '請假', isLeave: true, leaveType: 'today' }]
+  }
+];
+const _plMonAuto = getPreviousDayLeaveStudentIds({ targetIsoDate: '2026-12-07', settings: _plSettings, archiveDocsList: _plArchives });
+const _plTueAuto = getPreviousDayLeaveStudentIds({ targetIsoDate: '2026-12-08', settings: _plSettings, archiveDocsList: _plArchives });
+const _plStats = computeMakeupAndLeaveStats({ settings: _plSettings, archiveDocsList: _plArchives });
+const _plP1 = _plStats.students.find(x => x.studentId === 'p1');
+const _plSnapMissing = resolveSnapshotLeaveFields({ studentId: 'p1', effStatus: '未繳', liveRec: null, prevDayLeaveSet: new Set(['p1']) });
+const _plSnapSubmitted = resolveSnapshotLeaveFields({ studentId: 'p1', effStatus: '已繳', liveRec: { status: '已繳', remark: '前日請假', isLeave: true, leaveType: 'prevDay' }, prevDayLeaveSet: new Set(['p1']) });
+const _plTagMissing = getTodayLeaveTagLabel({ studentId: 'p1', status: '未繳', rec: null, prevDayLeaveSet: new Set(['p1']) });
+const _plTagSubmitted = getTodayLeaveTagLabel({ studentId: 'p1', status: '已繳', rec: null, prevDayLeaveSet: new Set(['p1']) });
+
 print(JSON.stringify({
   archiveCount: _cmSummary.archiveCount,
   totals: _cmSummary.totals,
@@ -1010,7 +1068,15 @@ print(JSON.stringify({
   header: _cmReport.split('\\n')[0],
   hasNov7: _hasNov7,
   compact1126Iso: _compact1126Iso,
-  uuidIso: _uuidIso
+  uuidIso: _uuidIso,
+  plMonAuto: _plMonAuto,
+  plTueAuto: _plTueAuto,
+  plLeaveMissing: _plP1.leaveMissing.length,
+  plRegularMissing: _plP1.regularMissing.length,
+  plSnapMissing: _plSnapMissing,
+  plSnapSubmitted: _plSnapSubmitted,
+  plTagMissing: _plTagMissing,
+  plTagSubmitted: _plTagSubmitted
 }));
 """
         rules_script = re.sub(r'^export\s+(?=(?:function|const|let|var|class)\s)', '', rules_text, flags=re.M) + js_payload
@@ -1032,9 +1098,17 @@ print(JSON.stringify({
                 'header': '【608 聯絡簿缺漏清單】',
                 'hasNov7': False,
                 'compact1126Iso': '2026-11-26',
-                'uuidIso': ''
+                'uuidIso': '',
+                'plMonAuto': ['p1'],
+                'plTueAuto': [],
+                'plLeaveMissing': 2,
+                'plRegularMissing': 2,
+                'plSnapMissing': {'isLeave': True, 'leaveType': 'prevDay', 'remark': '前日請假'},
+                'plSnapSubmitted': {'isLeave': False, 'leaveType': '', 'remark': ''},
+                'plTagMissing': '前日請假',
+                'plTagSubmitted': ''
             },
-            "rules.js computeArchivedContactMissingSummary 應包含 11/18 與基準日 11/06 之僅批改紀錄並過濾 11/05 與週六 11/7"
+            "rules.js 應正確統計聯絡簿缺漏並於週一正確套用前日請假（不連鎖至週二、已繳不標記）"
         )
 
         m_script = re.search(r'<script type="module">(.*?)</script>', index_text, re.S)

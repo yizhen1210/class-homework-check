@@ -185,6 +185,8 @@ export function adminSetStatus(item) {
     };
     if (item.remark !== undefined) safeItem.remark = item.remark || '';
     if (item.isLeave !== undefined) safeItem.isLeave = !!item.isLeave;
+    if (item.leaveType !== undefined) safeItem.leaveType = item.leaveType || '';
+    if (item.leaveOverride !== undefined) safeItem.leaveOverride = !!item.leaveOverride;
     if (item.isMakeup !== undefined) safeItem.isMakeup = !!item.isMakeup;
     return setDoc(ref, safeItem, { merge: true }).catch(e => {
         logger.error('ADMIN_SET_STATUS_FAILED', e);

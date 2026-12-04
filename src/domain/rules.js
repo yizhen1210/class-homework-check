@@ -421,6 +421,7 @@ export function deriveRecordSign(liveRecord, archiveRecord) {
 }
 
 export const LEAVE_SEGMENT_RE = /(?:請假|病假|事假|公假|喪假)/;
+export const PREV_DAY_LEAVE_RE = /前日請假/;
 export const MAKEUP_SUBMIT_SEGMENT_RE = /(?:已補繳|已補交|補繳|補交|狀態改已繳)/;
 export const MAKEUP_SIGN_SEGMENT_RE = /(?:已補簽|補簽)/;
 export const POINT_SEGMENT_RE = /(?:已加點|加過點數|加點|\+\d+點)/;
@@ -512,18 +513,53 @@ export function removeMakeupSignRemark(existingRemark) {
 }
 
 /**
- * 切換「請假」備註標籤（保留已補繳、已補簽等其他備註）
+ * 切換「請假」或「前日請假」備註標籤（保留已補繳、已補簽等其他備註）
  */
-export function toggleLeaveRemark(existingRemark, shouldBeLeave) {
+export function toggleLeaveRemark(existingRemark, shouldBeLeave, leaveLabel = '請假') {
     const segs = splitRemarkSegments(existingRemark).filter(s => !LEAVE_SEGMENT_RE.test(s));
     if (shouldBeLeave) {
-        segs.unshift('請假');
+        segs.unshift(leaveLabel || '請假');
     }
     return segs.join(' / ');
 }
 
+function isDirectLeaveObj(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.leaveType === 'today') return true;
+    const remark = obj.remark || '';
+    const hasDirectSeg = splitRemarkSegments(remark).some(seg => LEAVE_SEGMENT_RE.test(seg) && !PREV_DAY_LEAVE_RE.test(seg));
+    if (hasDirectSeg) return true;
+    if (obj.isLeave && obj.leaveType !== 'prevDay' && !PREV_DAY_LEAVE_RE.test(remark)) return true;
+    return false;
+}
+
+function isPrevDayLeaveObj(obj) {
+    if (!obj || typeof obj !== 'object') return false;
+    if (obj.leaveType === 'prevDay') return true;
+    return obj.leaveType !== 'today' && PREV_DAY_LEAVE_RE.test(obj.remark || '');
+}
+
 /**
- * 判斷該筆紀錄是否屬於「請假」
+ * 判斷該筆紀錄是否屬於「當日直接請假」（排除僅因前日請假而標記的紀錄）
+ */
+export function isDirectLeaveRecord(liveRecord, archiveRecord) {
+    const lObj = (liveRecord && typeof liveRecord === 'object') ? liveRecord : null;
+    const aObj = (archiveRecord && typeof archiveRecord === 'object') ? archiveRecord : null;
+    return isDirectLeaveObj(lObj) || isDirectLeaveObj(aObj);
+}
+
+/**
+ * 判斷該筆紀錄是否屬於「前日請假」（僅因前一天請假導致不知道作業而標記）
+ */
+export function isPrevDayLeaveRecord(liveRecord, archiveRecord) {
+    if (isDirectLeaveRecord(liveRecord, archiveRecord)) return false;
+    const lObj = (liveRecord && typeof liveRecord === 'object') ? liveRecord : null;
+    const aObj = (archiveRecord && typeof archiveRecord === 'object') ? archiveRecord : null;
+    return isPrevDayLeaveObj(lObj) || isPrevDayLeaveObj(aObj);
+}
+
+/**
+ * 判斷該筆紀錄是否屬於「請假」（含當日請假與前日請假）
  */
 export function isRecordLeave(liveRecord, archiveRecord) {
     const lObj = (liveRecord && typeof liveRecord === 'object') ? liveRecord : null;
@@ -596,10 +632,13 @@ export function sanitizeArchiveRecords(records) {
     return (records || []).map(r => {
         const remark = r.remark ? splitRemarkSegments(r.remark).join(' / ') : '';
         const isLeave = (typeof r.isLeave === 'boolean') ? (r.isLeave || LEAVE_SEGMENT_RE.test(remark)) : LEAVE_SEGMENT_RE.test(remark);
+        const leaveType = (r.leaveType === 'prevDay' || (isLeave && PREV_DAY_LEAVE_RE.test(remark) && r.leaveType !== 'today'))
+            ? 'prevDay'
+            : (isLeave ? 'today' : '');
         const isMakeup = (r.status === '已繳')
             ? ((typeof r.isMakeup === 'boolean') ? (r.isMakeup || MAKEUP_SUBMIT_SEGMENT_RE.test(remark)) : MAKEUP_SUBMIT_SEGMENT_RE.test(remark))
             : false;
-        return {
+        const out = {
             groupId: r.groupId || '',
             groupName: r.groupName || '',
             studentId: r.studentId || '',
@@ -616,9 +655,206 @@ export function sanitizeArchiveRecords(records) {
             pointsGiven: !!r.pointsGiven,
             pulledOut: !!r.pulledOut,
             isLeave: !!isLeave,
+            leaveType,
             isMakeup: !!isMakeup
         };
+        if (typeof r.leaveOverride === 'boolean') out.leaveOverride = r.leaveOverride;
+        return out;
     });
+}
+
+function shiftISODate(isoDate, deltaDays) {
+    const m = String(isoDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return '';
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + deltaDays);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * 取得指定日期的前一個日曆日 (YYYY-MM-DD)
+ */
+export function getPreviousCalendarDay(isoDate) {
+    return shiftISODate(isoDate, -1);
+}
+
+/**
+ * 取得指定日期的前一個上課日 (YYYY-MM-DD)，自動跳過週末與學期設定假日
+ */
+export function getPreviousSchoolDay(isoDate, semester = {}) {
+    if (!isoDate) return '';
+    for (let step = 1; step <= 14; step++) {
+        const cand = shiftISODate(isoDate, -step);
+        if (cand && isSchoolDay(cand, semester || {})) return cand;
+    }
+    return shiftISODate(isoDate, -1);
+}
+
+/**
+ * 取得前一個上課日（或前一日曆日）曾「當日請假」的學生 ID 清單（不會連鎖遞推前日請假）
+ */
+export function getPreviousDayLeaveStudentIds({
+    targetIsoDate = todayISODate(),
+    settings = {},
+    records = [],
+    archiveDocsList = null,
+    archiveDocsMap = {}
+} = {}) {
+    const sem = (settings && settings.semester) || {};
+    const prevSchoolIso = getPreviousSchoolDay(targetIsoDate, sem);
+    const prevCalIso = getPreviousCalendarDay(targetIsoDate);
+    if (!prevSchoolIso && !prevCalIso) return [];
+
+    const matchesPrevDate = iso => !!iso && (iso === prevSchoolIso || iso === prevCalIso);
+    const students = (settings && settings.students) || [];
+    const byId = new Set(students.map(s => s && s.id).filter(Boolean));
+    const nameToId = new Map();
+    students.forEach(s => {
+        if (s && s.id && s.name) nameToId.set(String(s.name).trim(), s.id);
+    });
+    const resolveSid = rec => {
+        if (!rec) return '';
+        if (rec.studentId && (byId.has(rec.studentId) || !students.length)) return rec.studentId;
+        const nm = rec.studentName ? String(rec.studentName).trim() : '';
+        return (nm && nameToId.get(nm)) || rec.studentId || '';
+    };
+
+    const result = new Set();
+    const docs = [];
+    if (Array.isArray(archiveDocsList) && archiveDocsList.length) {
+        docs.push(...archiveDocsList);
+    } else if (archiveDocsMap && typeof archiveDocsMap === 'object') {
+        const seenDocs = new Set();
+        Object.values(archiveDocsMap).forEach(d => {
+            if (d && typeof d === 'object' && !seenDocs.has(d)) {
+                seenDocs.add(d);
+                docs.push(d);
+            }
+        });
+    }
+
+    docs.forEach(d => {
+        if (!d || typeof d !== 'object') return;
+        const docIso = resolveAssignmentISODate({ dateLabel: d.dateLabel, timestamp: d.timestamp }, '');
+        if (!matchesPrevDate(docIso)) return;
+        (d.records || []).forEach(r => {
+            if (!isDirectLeaveRecord(null, r)) return;
+            const sid = resolveSid(r);
+            if (sid) result.add(sid);
+        });
+    });
+
+    (records || []).forEach(r => {
+        if (!r || !r.assignmentId) return;
+        const m = String(r.assignmentId).match(/^daily-(?:.+-)?(\d{4})-(\d{2})-(\d{2})/);
+        if (!m) return;
+        const recIso = `${m[1]}-${m[2]}-${m[3]}`;
+        if (!matchesPrevDate(recIso)) return;
+        if (!isDirectLeaveRecord(r, null)) return;
+        const sid = resolveSid(r);
+        if (sid) result.add(sid);
+    });
+
+    return Array.from(result);
+}
+
+/**
+ * 結合自動偵測與教師今日手動微調（added / removed），取得有效「前日請假」學生集合
+ */
+export function getEffectivePrevDayLeaveSet({
+    targetIsoDate = todayISODate(),
+    settings = {},
+    records = [],
+    archiveDocsList = null,
+    archiveDocsMap = {}
+} = {}) {
+    const autoIds = getPreviousDayLeaveStudentIds({
+        targetIsoDate,
+        settings,
+        records,
+        archiveDocsList,
+        archiveDocsMap
+    });
+    const autoSet = new Set(autoIds);
+    const effectiveSet = new Set(autoIds);
+    const cfg = settings && settings.prevDayLeave;
+    if (cfg && cfg.date === targetIsoDate) {
+        (cfg.added || []).forEach(id => { if (id) effectiveSet.add(id); });
+        (cfg.removed || []).forEach(id => { if (id) effectiveSet.delete(id); });
+    }
+    return { effectiveSet, autoSet };
+}
+
+/**
+ * 封存時依學生當日請假／前日請假與實際繳交狀態解析最終封存請假欄位
+ */
+export function resolveSnapshotLeaveFields({
+    studentId = '',
+    effStatus = '未繳',
+    liveRec = null,
+    prevDayLeaveSet = null
+} = {}) {
+    const curRemark = liveRec ? (liveRec.remark || '') : '';
+    if (isDirectLeaveRecord(liveRec, null)) {
+        const hasDirectSeg = splitRemarkSegments(curRemark).some(seg => LEAVE_SEGMENT_RE.test(seg) && !PREV_DAY_LEAVE_RE.test(seg));
+        return {
+            isLeave: true,
+            leaveType: 'today',
+            remark: hasDirectSeg ? curRemark : toggleLeaveRemark(curRemark, true, '請假')
+        };
+    }
+    const explicitOff = !!(liveRec && liveRec.leaveOverride === false);
+    const hasPrevLeave = !explicitOff && (isPrevDayLeaveRecord(liveRec, null) || !!(prevDayLeaveSet && prevDayLeaveSet.has(studentId)));
+    if (hasPrevLeave && effStatus !== '已繳') {
+        return {
+            isLeave: true,
+            leaveType: 'prevDay',
+            remark: toggleLeaveRemark(curRemark, true, '前日請假')
+        };
+    }
+    return {
+        isLeave: false,
+        leaveType: '',
+        remark: isPrevDayLeaveRecord(liveRec, null) ? toggleLeaveRemark(curRemark, false) : curRemark
+    };
+}
+
+/**
+ * 取得今日作業／聯絡簿畫面上應顯示的請假標籤文字（'請假' | '前日請假' | ''）
+ */
+export function getTodayLeaveTagLabel({ studentId = '', status = '未繳', rec = null, prevDayLeaveSet = null } = {}) {
+    if (isDirectLeaveRecord(rec, null)) return '請假';
+    const explicitOff = !!(rec && rec.leaveOverride === false);
+    if (!explicitOff && status !== '已繳' && (isPrevDayLeaveRecord(rec, null) || (prevDayLeaveSet && prevDayLeaveSet.has(studentId)))) {
+        return '前日請假';
+    }
+    return '';
+}
+
+/**
+ * 切換或寫入今日繳交狀態時，同步計算前日請假欄位（已繳清除前日請假；改回未繳則恢復前日請假）
+ */
+export function resolveLiveStatusLeavePatch({ studentId = '', nextStatus = '未繳', curRec = null, prevDayLeaveSet = null } = {}) {
+    if (isDirectLeaveRecord(curRec, null)) return {};
+    const curRemark = curRec ? (curRec.remark || '') : '';
+    const explicitOff = !!(curRec && curRec.leaveOverride === false);
+    if (nextStatus === '已繳') {
+        if (isPrevDayLeaveRecord(curRec, null)) {
+            return {
+                isLeave: false,
+                leaveType: '',
+                remark: toggleLeaveRemark(curRemark, false)
+            };
+        }
+        return {};
+    }
+    if (!explicitOff && (isPrevDayLeaveRecord(curRec, null) || (prevDayLeaveSet && prevDayLeaveSet.has(studentId)))) {
+        return {
+            isLeave: true,
+            leaveType: 'prevDay',
+            remark: toggleLeaveRemark(curRemark, true, '前日請假')
+        };
+    }
+    return {};
 }
 
 function extractDateFromText(text, refYear, allowShort = true) {
@@ -1377,14 +1613,44 @@ export function computeMakeupAndLeaveStats({
         return a.subjectName.localeCompare(b.subjectName, 'zh-Hant');
     };
 
-    const allEntries = collectUnifiedAssignmentEntries({
+    const unifiedEntries = collectUnifiedAssignmentEntries({
         settings,
         records,
         gradingRecords,
         archiveDocsList,
         archiveDocsMap,
         extraPastAssignments
-    }).filter(entry => {
+    });
+
+    const directLeaveByDate = new Map();
+    unifiedEntries.forEach(uEntry => {
+        if (!uEntry || !uEntry.isoDate) return;
+        const uid = uEntry.assignmentId;
+        const uArchDoc = uEntry.archiveDoc;
+        const uArchLen = uArchDoc && Array.isArray(uArchDoc.assignments) ? uArchDoc.assignments.length : 0;
+        students.forEach(stu => {
+            const stuNameTrim = String(stu.name || '').trim();
+            const matchS = r => r && (r.studentId === stu.id || (r.studentName && String(r.studentName).trim() === stuNameTrim));
+            const uArchRec = uArchDoc && (uArchDoc.records || []).find(r => matchS(r) && (r.assignmentId === uid || uArchLen <= 1));
+            const uLiveRec = uEntry.useLive ? (records || []).find(r => r && r.assignmentId === uid && matchS(r)) : null;
+            if (isDirectLeaveRecord(uLiveRec, uArchRec)) {
+                if (!directLeaveByDate.has(uEntry.isoDate)) directLeaveByDate.set(uEntry.isoDate, new Set());
+                directLeaveByDate.get(uEntry.isoDate).add(stu.id);
+            }
+        });
+    });
+
+    const activePrevDayLeaveSet = includeActive
+        ? getEffectivePrevDayLeaveSet({
+            targetIsoDate: todayISODate(),
+            settings,
+            records,
+            archiveDocsList,
+            archiveDocsMap
+        }).effectiveSet
+        : null;
+
+    const allEntries = unifiedEntries.filter(entry => {
         if (entry.isActive && !includeActive) return false;
         if (!includeContactBook && entry.name === '聯絡簿每日任務') return false;
         if (startDate && entry.isoDate && entry.isoDate < startDate) return false;
@@ -1430,8 +1696,26 @@ export function computeMakeupAndLeaveStats({
             const effStatus = deriveRecordStatus(liveRec, archRec);
             const effSign = deriveRecordSign(liveRec, archRec);
             const effRemark = deriveRecordRemark(liveRec, archRec);
-            const leave = isRecordLeave(liveRec, archRec);
             const makeup = isRecordMakeup(liveRec, archRec, effStatus);
+
+            const explicitLeaveOff = !!((liveRec && liveRec.leaveOverride === false) || (archRec && archRec.leaveOverride === false));
+            const prevCfg = settings && settings.prevDayLeave;
+            const manuallyRemovedActivePrev = !!(entry.isActive && prevCfg && prevCfg.date === entry.isoDate && Array.isArray(prevCfg.removed) && prevCfg.removed.includes(s.id));
+            let wasDirectLeavePrevDay = false;
+            if (entry.isoDate && !explicitLeaveOff && !manuallyRemovedActivePrev) {
+                const prevSchoolIso = getPreviousSchoolDay(entry.isoDate, (settings && settings.semester) || {});
+                const prevCalIso = getPreviousCalendarDay(entry.isoDate);
+                wasDirectLeavePrevDay = !!(
+                    (prevSchoolIso && directLeaveByDate.get(prevSchoolIso)?.has(s.id)) ||
+                    (prevCalIso && directLeaveByDate.get(prevCalIso)?.has(s.id)) ||
+                    (entry.isActive && activePrevDayLeaveSet && activePrevDayLeaveSet.has(s.id))
+                );
+            }
+            const inferredPrevDayLeave = !!(wasDirectLeavePrevDay && !explicitLeaveOff && !manuallyRemovedActivePrev && (effStatus !== '已繳' || makeup));
+            const leave = isRecordLeave(liveRec, archRec) || inferredPrevDayLeave;
+            const displayRemark = (inferredPrevDayLeave && !LEAVE_SEGMENT_RE.test(effRemark))
+                ? toggleLeaveRemark(effRemark, true, '前日請假')
+                : effRemark;
 
             const isContact = entry.name === '聯絡簿每日任務' || entry.name.includes('聯絡簿') || entry.subjectName === '聯絡簿';
             const requiresSign = !!(entry.needsSign || entry.signOnly || isContact);
@@ -1454,7 +1738,7 @@ export function computeMakeupAndLeaveStats({
                 displayName,
                 status: effStatus,
                 signStatus: effSign,
-                remark: effRemark,
+                remark: displayRemark,
                 isLeave: leave,
                 isMakeup: makeup
             };

@@ -13,6 +13,7 @@ import {
     escapeHtml,
     recordDocId,
     todayStr,
+    todayISODate,
     formatPointLogItems,
     sortArchivedAssignments,
     resolveLostAssignments,
@@ -27,6 +28,9 @@ import {
     toggleLeaveRemark,
     deriveRecordRemark,
     isRecordLeave,
+    isDirectLeaveRecord,
+    getEffectivePrevDayLeaveSet,
+    getTodayLeaveTagLabel,
     isRecordMakeup,
     computeGlobalPopupLists,
     computeMakeupAndLeaveStats,
@@ -535,6 +539,8 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
                         signStatus: curSignStatus,
                         remark: remarkText,
                         isLeave: nextLeave,
+                        leaveType: nextLeave ? 'today' : '',
+                        leaveOverride: nextLeave,
                         isMakeup: curMakeup
                     };
                     let r = recs.find(rx => rx.studentId === sid && (rx.assignmentId === aid || rx.assignmentId === rawSel));
@@ -549,6 +555,8 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
                                 signStatus: curSignStatus,
                                 remark: remarkText,
                                 isLeave: nextLeave,
+                                leaveType: nextLeave ? 'today' : '',
+                                leaveOverride: nextLeave,
                                 isMakeup: curMakeup
                             });
                         } else {
@@ -939,6 +947,14 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
     }
     const tbody = $('gradeTbody');
 
+    const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+        targetIsoDate: todayISODate(),
+        settings: st,
+        records: recs,
+        archiveDocsList: state.archiveDocsList || null,
+        archiveDocsMap: state.archiveDocsMap || {}
+    });
+
     const renderGradingRowsContent = () => {
         const getRowHtml = (s, isGroupMode) => {
             const cellStyle = isGroupMode ? ' style="text-align: center; min-width: 82px; vertical-align: top;"' : '';
@@ -948,10 +964,11 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
                 if (isPulledOut(s, subjNameOf(a))) return `<td${cellStyle}><span class="cell-pulled-out">抽離</span></td>`;
 
                 const isExempt = isGradingMissingExempt(a.name);
-                const isSubmitted = statusOf(s.id, a.id) === '已繳';
+                const effStatus = statusOf(s.id, a.id);
+                const isSubmitted = effStatus === '已繳';
                 const rec = recs.find(x => x.studentId === s.id && x.assignmentId === a.id);
-                const isLeave = isRecordLeave(rec, null);
-                const leaveTag = isLeave ? `<span class="leave-tag">請假</span>` : '';
+                const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: effStatus, rec, prevDayLeaveSet });
+                const leaveTag = leaveTagLabel ? `<span class="leave-tag">${escapeHtml(leaveTagLabel)}</span>` : '';
 
                 if (!isSubmitted && !isExempt) {
                     return `<td${cellStyle}><div class="cell-stack" style="min-height:70px;justify-content:center;"><span class="grade-missing">缺交</span>${leaveTag}</div></td>`;
@@ -973,8 +990,16 @@ export function renderGradingTab(gradingRecords, records, settings, state = {}) 
                 const correctedBtn = `<button type="button" class="corrected-btn ${gRecord && gRecord.corrected ? 'active' : ''}" data-corrected-student="${escapeHtml(s.id)}" data-corrected-assignment="${escapeHtml(a.id)}" style="visibility:${showCorrected ? 'visible' : 'hidden'};pointer-events:${showCorrected ? 'auto' : 'none'}">${gRecord && gRecord.corrected ? '✓訂正' : '訂正'}</button>`;
                 return `<td${cellStyle}><div class="cell-stack">${btns}<div class="corrected-slot">${correctedBtn}</div>${leaveTag}</div></td>`;
             }).join('');
-            const anyLeave = assignments.some(a => isRecordLeave(recs.find(x => x.studentId === s.id && x.assignmentId === a.id), null));
-            const studentLeaveBadge = anyLeave ? `<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">請假</span>` : '';
+            const hasDirectTodayLeave = assignments.some(a => isDirectLeaveRecord(recs.find(x => x.studentId === s.id && x.assignmentId === a.id), null));
+            const hasPrevDayLeaveTag = assignments.some(a => getTodayLeaveTagLabel({
+                studentId: s.id,
+                status: statusOf(s.id, a.id),
+                rec: recs.find(x => x.studentId === s.id && x.assignmentId === a.id),
+                prevDayLeaveSet
+            }) === '前日請假');
+            const studentLeaveBadge = hasDirectTodayLeave
+                ? '<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">請假</span>'
+                : (hasPrevDayLeaveTag ? '<span class="leave-tag" style="margin-left:6px;vertical-align:middle;">前日請假</span>' : '');
             return `<tr><td${firstCellStyle}>${escapeHtml(s.name)}${studentLeaveBadge}</td>${cells}</tr>`;
         };
 
@@ -1524,7 +1549,7 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
                 const curStatus = deriveRecordStatus(liveRec, archRec ? archRec.status : '未繳');
                 const curSign = deriveRecordSign(liveRec, archRec ? archRec.signStatus : '未簽名');
                 const curRemark = deriveRecordRemark(liveRec, archRec);
-                const curLeave = isRecordLeave(liveRec, archRec);
+                const curLeave = btn.classList.contains('active') || isRecordLeave(liveRec, archRec);
                 const curMakeup = isRecordMakeup(liveRec, archRec, curStatus);
 
                 const nextLeave = !curLeave;
@@ -1543,6 +1568,8 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
                     signStatus: curSign,
                     remark: remarkText,
                     isLeave: nextLeave,
+                    leaveType: nextLeave ? 'today' : '',
+                    leaveOverride: nextLeave,
                     isMakeup: curMakeup
                 };
 
@@ -1560,6 +1587,8 @@ export function openMakeupStatsModal({ settings, records, gradingRecords, state 
                             signStatus: curSign,
                             remark: remarkText,
                             isLeave: nextLeave,
+                            leaveType: nextLeave ? 'today' : '',
+                            leaveOverride: nextLeave,
                             isMakeup: curMakeup
                         });
                     } else {

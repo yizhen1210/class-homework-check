@@ -15,7 +15,11 @@ import {
     escapeHtml,
     recordDocId,
     todayStr,
-    isRecordLeave
+    todayISODate,
+    isRecordLeave,
+    getEffectivePrevDayLeaveSet,
+    getTodayLeaveTagLabel,
+    resolveLiveStatusLeavePatch
 } from '../domain/rules.js';
 
 import {
@@ -199,9 +203,18 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                 const aid = b.getAttribute('data-mark-all');
                 const a = assignments.find(x => x.id === aid);
                 const subj = a ? st.subjects.find(s => s.id === a.subjectId) : null;
+                const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                    targetIsoDate: todayISODate(),
+                    settings: st,
+                    records: recs,
+                    archiveDocsList: window.__archiveDocsList || null,
+                    archiveDocsMap: window.__archiveDocsMap || {}
+                });
                 const items = students.filter(s => !isPulledOut(s, subj ? subj.name : '')).map(s => {
                     const grp = st.groups.find(g => g.id === s.groupId);
-                    return {
+                    const curRec = recs.find(r => r.studentId === s.id && r.assignmentId === aid);
+                    const leavePatch = resolveLiveStatusLeavePatch({ studentId: s.id, nextStatus: '已繳', curRec, prevDayLeaveSet });
+                    const payload = {
                         groupId: grp ? grp.id : '',
                         groupName: grp ? grp.name : '',
                         studentId: s.id,
@@ -210,9 +223,13 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                         subjectName: subj ? subj.name : '',
                         assignmentId: aid,
                         assignmentName: a ? a.name : '',
-                        status: '已繳'
+                        status: '已繳',
+                        ...leavePatch
                     };
+                    if (curRec) Object.assign(curRec, payload);
+                    return payload;
                 });
+                renderRecordsTab(recs, st, isAdmin, callbacks);
                 await submitGroupRecords(items);
             };
         });
@@ -245,6 +262,13 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
         ).join('') + '</tr>';
     }
 
+    const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+        targetIsoDate: todayISODate(),
+        settings: st,
+        records: recs,
+        archiveDocsList: window.__archiveDocsList || null,
+        archiveDocsMap: window.__archiveDocsMap || {}
+    });
     const tbody = $('matrixTbody');
     if (tbody) {
         tbody.innerHTML = students.length ? students.map(s => {
@@ -254,7 +278,8 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                 }
                 const rec = recs.find(x => x.studentId === s.id && x.assignmentId === a.id);
                 const v = statusOf(s.id, a.id);
-                const leaveTag = isRecordLeave(rec, null) ? `<span class="leave-tag">請假</span>` : '';
+                const leaveTagLabel = getTodayLeaveTagLabel({ studentId: s.id, status: v, rec, prevDayLeaveSet });
+                const leaveTag = leaveTagLabel ? `<span class="leave-tag">${escapeHtml(leaveTagLabel)}</span>` : '';
                 const statusBtn = `<button type="button" class="cell-status-btn ${badgeClass(v)}" data-student="${escapeHtml(s.id)}" data-assignment="${escapeHtml(a.id)}">${escapeHtml(v)}</button>`;
                 const isExamOrTest = isExamAssignment(a.name);
                 const showSign = (a.needsSign || a.signOnly) && (a.signOnly || isExamOrTest || v === '已繳');
@@ -285,6 +310,7 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                 const curRec = recs.find(r => r.studentId === sid && r.assignmentId === aid);
                 const curSign = (curRec && curRec.signStatus) ? curRec.signStatus : '未簽名';
                 const nv = nextStatus(btn.textContent.trim());
+                const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nv, curRec, prevDayLeaveSet });
                 const payload = {
                     groupId: grp ? grp.id : '',
                     groupName: grp ? grp.name : '',
@@ -295,7 +321,8 @@ export function renderRecordsTab(records, settings, isAdmin, callbacks = {}) {
                     assignmentId: aid,
                     assignmentName: a ? a.name : '',
                     status: nv,
-                    signStatus: curSign
+                    signStatus: curSign,
+                    ...leavePatch
                 };
                 if (curRec) Object.assign(curRec, payload); else recs.push(payload);
                 renderRecordsTab(recs, st, isAdmin, callbacks);

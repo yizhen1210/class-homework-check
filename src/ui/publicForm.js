@@ -8,7 +8,10 @@ import {
     sortBySeat,
     isPulledOut,
     isExamAssignment,
-    escapeHtml
+    escapeHtml,
+    todayISODate,
+    getEffectivePrevDayLeaveSet,
+    resolveLiveStatusLeavePatch
 } from '../domain/rules.js';
 
 import {
@@ -228,6 +231,11 @@ export function renderPublic(recs, st, status) {
                         const data = d.data();
                         const row = wrap.querySelector(`.student-row[data-student="${data.studentId}"]`);
                         if (!row) return;
+                        row.dataset.hasRec = '1';
+                        row.dataset.isLeave = data.isLeave ? '1' : '0';
+                        row.dataset.leaveType = data.leaveType || '';
+                        row.dataset.remark = data.remark || '';
+                        if (typeof data.leaveOverride === 'boolean') row.dataset.leaveOverride = data.leaveOverride ? '1' : '0';
                         if (data.status) setRowStatus(row, data.status);
                         if ((curAsg.needsSign || curAsg.signOnly) && data.signStatus) setRowSign(row, data.signStatus);
                     });
@@ -263,18 +271,37 @@ export function renderPublic(recs, st, status) {
             $('fSubmit').disabled = true;
             const groupName = gSel.options[gSel.selectedIndex]?.text || '';
             const curAsg = st.assignments.find(a => a.id === aSel.value);
-            const items = rows.map(row => ({
-                groupId: gSel.value,
-                groupName,
-                studentId: row.dataset.student,
-                studentName: row.dataset.name,
-                subjectId: subSel.value,
-                subjectName: subSel.options[subSel.selectedIndex]?.text || '',
-                assignmentId: aSel.value,
-                assignmentName: curAsg ? curAsg.name : '',
-                status: row.dataset.status,
-                ...((curAsg && (curAsg.needsSign || curAsg.signOnly)) ? { signStatus: row.dataset.signStatus } : {})
-            }));
+            const { effectiveSet: prevDayLeaveSet } = getEffectivePrevDayLeaveSet({
+                targetIsoDate: todayISODate(),
+                settings: st,
+                records: recs || [],
+                archiveDocsList: window.__archiveDocsList || null,
+                archiveDocsMap: window.__archiveDocsMap || {}
+            });
+            const items = rows.map(row => {
+                const sid = row.dataset.student;
+                const nextSt = row.dataset.status;
+                const curRec = (recs || []).find(r => r.studentId === sid && r.assignmentId === aSel.value) || (row.dataset.hasRec ? {
+                    isLeave: row.dataset.isLeave === '1',
+                    leaveType: row.dataset.leaveType || '',
+                    remark: row.dataset.remark || '',
+                    ...(row.dataset.leaveOverride !== undefined ? { leaveOverride: row.dataset.leaveOverride === '1' } : {})
+                } : null);
+                const leavePatch = resolveLiveStatusLeavePatch({ studentId: sid, nextStatus: nextSt, curRec, prevDayLeaveSet });
+                return {
+                    groupId: gSel.value,
+                    groupName,
+                    studentId: sid,
+                    studentName: row.dataset.name,
+                    subjectId: subSel.value,
+                    subjectName: subSel.options[subSel.selectedIndex]?.text || '',
+                    assignmentId: aSel.value,
+                    assignmentName: curAsg ? curAsg.name : '',
+                    status: nextSt,
+                    ...((curAsg && (curAsg.needsSign || curAsg.signOnly)) ? { signStatus: row.dataset.signStatus } : {}),
+                    ...leavePatch
+                };
+            });
             await submitGroupRecords(items);
             $('fSubmit').disabled = false;
             $('fMsg').textContent = `已送出「${groupName}」共 ${items.length} 位學生的登記`;

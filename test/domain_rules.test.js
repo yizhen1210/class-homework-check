@@ -26,6 +26,15 @@ import {
     removeMakeupSignRemark,
     toggleLeaveRemark,
     isRecordLeave,
+    isDirectLeaveRecord,
+    isPrevDayLeaveRecord,
+    getPreviousSchoolDay,
+    getPreviousCalendarDay,
+    getPreviousDayLeaveStudentIds,
+    getEffectivePrevDayLeaveSet,
+    resolveSnapshotLeaveFields,
+    getTodayLeaveTagLabel,
+    resolveLiveStatusLeavePatch,
     isRecordMakeup,
     deriveRecordRemark,
     sanitizeArchiveRecords,
@@ -718,6 +727,120 @@ export function runAllDomainTests(assert) {
         assert.strictEqual(summaryGradingOnly.students.some(x => x.studentId === 'cs1' || x.studentId === 'cs4'), false, '已批改為全對之學生不應被誤判為未繳');
         const cs2GradingOnly = summaryGradingOnly.students.find(x => x.studentId === 'cs2');
         assert.deepStrictEqual(cs2GradingOnly.dateItems.map(i => [i.shortDate, i.tags]), [['11/18', ['未繳']], ['11/6', ['未繳']]], '尚未批改的學生應在 11/18 與 11/6 標記為未繳');
+    }
+
+    // 16. 前日請假自動偵測、不連鎖遞推、僅標記未繳與成績結算推論驗證
+    {
+        const sem = { skipWeekends: true, holidays: ['2026-11-11'] };
+        assert.strictEqual(getPreviousSchoolDay('2026-12-08', sem), '2026-12-07', '週二前一個上課日為週一');
+        assert.strictEqual(getPreviousSchoolDay('2026-12-07', sem), '2026-12-04', '週一前一個上課日應跳過週末取週五');
+        assert.strictEqual(getPreviousSchoolDay('2026-11-12', sem), '2026-11-10', '假日隔天前一個上課日應跳過假日');
+
+        const students = [
+            { id: 's1', name: '王小明', seat: '1' },
+            { id: 's2', name: '李小華', seat: '2' },
+            { id: 's3', name: '陳全勤', seat: '3' }
+        ];
+        const archFri = {
+            id: 'arc_fri',
+            timestamp: new Date('2026-12-04T16:00:00').getTime(),
+            dateLabel: '2026/12/04',
+            assignments: [{ id: 'a_fri', name: '數習 P.20', subjectName: '數學' }],
+            records: [
+                { studentId: 's1', assignmentId: 'a_fri', status: '未繳', remark: '請假', isLeave: true, leaveType: 'today' },
+                { studentId: 's2', assignmentId: 'a_fri', status: '已繳', remark: '', isLeave: false },
+                { studentId: 's3', assignmentId: 'a_fri', status: '已繳', remark: '', isLeave: false }
+            ]
+        };
+        const archMon = {
+            id: 'arc_mon',
+            timestamp: new Date('2026-12-07T16:00:00').getTime(),
+            dateLabel: '2026/12/07',
+            assignments: [
+                { id: 'a_mon_1', name: '國習 L8', subjectName: '國語' },
+                { id: 'a_mon_2', name: '數作 第5回', subjectName: '數學' },
+                { id: 'a_mon_3', name: '社習 U4', subjectName: '社會' },
+                { id: 'a_mon_4', name: '英習 U3', subjectName: '英語' }
+            ],
+            records: [
+                // s1 週一準時已繳（不應標前日請假）
+                { studentId: 's1', assignmentId: 'a_mon_1', status: '已繳', remark: '', isLeave: false },
+                // s1 週一未繳且尚未手動加註（computeMakeupAndLeaveStats 應推論為前日請假 -> leaveMissing）
+                { studentId: 's1', assignmentId: 'a_mon_2', status: '未繳', remark: '', isLeave: false },
+                // s1 週一曾補繳並帶前日請假標籤（leaveMakeup）
+                { studentId: 's1', assignmentId: 'a_mon_3', status: '已繳', remark: '前日請假 / 已補繳（12/08）', isLeave: true, leaveType: 'prevDay', isMakeup: true },
+                // s1 老師明確手動取消前日請假（leaveOverride: false -> 歸類為一般缺交 regularMissing）
+                { studentId: 's1', assignmentId: 'a_mon_4', status: '未繳', remark: '', isLeave: false, leaveOverride: false },
+                // s2 週一有一般缺交
+                { studentId: 's2', assignmentId: 'a_mon_1', status: '未繳', remark: '', isLeave: false }
+            ]
+        };
+        const archTue = {
+            id: 'arc_tue',
+            timestamp: new Date('2026-12-08T16:00:00').getTime(),
+            dateLabel: '2026/12/08',
+            assignments: [{ id: 'a_tue', name: '國甲 L9', subjectName: '國語' }],
+            records: [
+                // 週二缺交不應再連鎖吃週一的前日請假
+                { studentId: 's1', assignmentId: 'a_tue', status: '未繳', remark: '', isLeave: false }
+            ]
+        };
+
+        const monPrevIds = getPreviousDayLeaveStudentIds({
+            targetIsoDate: '2026-12-07',
+            settings: { students, semester: sem },
+            archiveDocsList: [archFri, archMon]
+        });
+        assert.deepStrictEqual(monPrevIds, ['s1'], '週一應自動偵測上一個上課日（週五）當日請假的 s1');
+
+        const tuePrevIds = getPreviousDayLeaveStudentIds({
+            targetIsoDate: '2026-12-08',
+            settings: { students, semester: sem },
+            archiveDocsList: [archFri, archMon]
+        });
+        assert.deepStrictEqual(tuePrevIds, [], '週二不應將週一僅有的「前日請假」連鎖遞推至第三天');
+
+        const manualPrev = getEffectivePrevDayLeaveSet({
+            targetIsoDate: '2026-12-07',
+            settings: { students, semester: sem, prevDayLeave: { date: '2026-12-07', added: ['s2'], removed: ['s1'] } },
+            archiveDocsList: [archFri]
+        });
+        assert.strictEqual(manualPrev.autoSet.has('s1'), true);
+        assert.strictEqual(manualPrev.effectiveSet.has('s1'), false, '手動取消 s1 後應自 effectiveSet 移除');
+        assert.strictEqual(manualPrev.effectiveSet.has('s2'), true, '手動新增 s2 後應加入 effectiveSet');
+
+        const snapMissing = resolveSnapshotLeaveFields({
+            studentId: 's1',
+            effStatus: '未繳',
+            liveRec: null,
+            prevDayLeaveSet: new Set(['s1'])
+        });
+        assert.deepStrictEqual(snapMissing, { isLeave: true, leaveType: 'prevDay', remark: '前日請假' }, '前日請假且未繳封存時應標記為前日請假');
+
+        const snapSubmitted = resolveSnapshotLeaveFields({
+            studentId: 's1',
+            effStatus: '已繳',
+            liveRec: { status: '已繳', remark: '前日請假', isLeave: true, leaveType: 'prevDay' },
+            prevDayLeaveSet: new Set(['s1'])
+        });
+        assert.deepStrictEqual(snapSubmitted, { isLeave: false, leaveType: '', remark: '' }, '前日請假但今日準時已繳時應清除前日請假標記');
+
+        const snapDirectToday = resolveSnapshotLeaveFields({
+            studentId: 's1',
+            effStatus: '已繳',
+            liveRec: { status: '已繳', remark: '請假', isLeave: true, leaveType: 'today' },
+            prevDayLeaveSet: new Set(['s1'])
+        });
+        assert.deepStrictEqual(snapDirectToday, { isLeave: true, leaveType: 'today', remark: '請假' }, '當日直接請假應維持請假標記');
+
+        const statsPrev = computeMakeupAndLeaveStats({
+            settings: { className: '608', students, subjects: [{ id: 'c', name: '國語' }, { id: 'm', name: '數學' }], semester: sem, assignments: [] },
+            archiveDocsList: [archTue, archMon, archFri]
+        });
+        const s1Stats = statsPrev.students.find(x => x.studentId === 's1');
+        assert.strictEqual(s1Stats.leaveMissing.length, 2, 's1 請假未繳應包含週五當日請假 1 件＋週一推論前日請假 1 件');
+        assert.strictEqual(s1Stats.leaveMakeup.length, 1, 's1 週一前日請假已補繳 1 件應歸入請假已補');
+        assert.strictEqual(s1Stats.regularMissing.length, 2, 's1 手動取消前日請假的英習＋週二國甲應歸入一般未繳（無連鎖）');
     }
 }
 
